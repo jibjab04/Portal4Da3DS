@@ -1,3 +1,7 @@
+This is an AI port of Portal to the 3DS. Completely made by Gemini Neon. Made this so a kid who will play the 3ds I have can try out this game. I played it all the way through. If there are any other issues try requesting it here
+
+
+
 # Portal4Da3DS — Unofficial Engine Port & Asset-Free Converter
 
 Play **Portal** on the original **Nintendo 3DS** (and 2DS / New 3DS) using assets converted directly from **your own Steam installation of Portal**.
