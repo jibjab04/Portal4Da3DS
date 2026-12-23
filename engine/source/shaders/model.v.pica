@@ -1,0 +1,49 @@
+; Portal 3DS Studio Model Vertex Shader (diffuse + half-lambert directional + ambient)
+.fvec projection[4], modelView[4], tint, lightDir, ambient
+
+.constf myconst(0.0, 1.0, 0.5, 0.0078740157)
+.alias  zeros myconst.xxxx
+.alias  ones  myconst.yyyy
+.alias  half  myconst.zzzz
+.alias  inv127 myconst.wwww
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos  v0
+.alias intex0 v1
+.alias innrm  v2
+
+.proc main
+	mov r0.xyz, inpos
+	mov r0.w,   ones
+
+	dp4 r1.x, modelView[0], r0
+	dp4 r1.y, modelView[1], r0
+	dp4 r1.z, modelView[2], r0
+	dp4 r1.w, modelView[3], r0
+
+	dp4 outpos.x, projection[0], r1
+	dp4 outpos.y, projection[1], r1
+	dp4 outpos.z, projection[2], r1
+	dp4 outpos.w, projection[3], r1
+
+	mov outtc0, intex0
+
+	; Scale signed-byte normal (-127..127) to -1..1
+	mov r2.xyz, innrm.xyz
+	mul r2.xyz, inv127, r2.xyz
+	dp3 r3.x, lightDir.xyz, r2.xyz
+	; Half-Lambert: 0.5 * dot + 0.5
+	mul r3.x, half, r3.x
+	add r3.x, half, r3.x
+	max r3.x, zeros, r3.x
+	; Multiply by directional strength (lightDir.w) and add ambient
+	mul r3.xyz, lightDir.www, r3.xxx
+	add r3.xyz, ambient.xyz, r3.xyz
+	min r3.xyz, ones, r3.xyz
+	mov r3.w, ones
+	mul outclr, tint, r3
+	end
+.end
