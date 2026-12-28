@@ -10,6 +10,7 @@
 #include "model_shbin.h"
 #include "ui_shbin.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <3ds.h>
 #include <math.h>
 #include <string.h>
@@ -47,6 +48,78 @@ static int s_gasTxtCount = 0;
 static float* s_fsClearVerts = NULL;         // 6 vertices (xy uv rgba) for stencil depth clear
 
 static P3Model* s_viewModel = NULL;
+static P3Model* s_chellModel = NULL;
+static bool     s_triedChell = false;
+
+// Original Valve Chell skeletal animation poses decoded from models/player/chell_animations.mdl (chell_poses.p3a)
+typedef struct {
+    uint8_t b0, b1, w0, w1;
+    float x, y, z;
+} ChellSkinVert;
+
+static int            s_chellNumPoses = 0;
+static int            s_chellNumBones = 0;
+static int            s_chellNumVerts = 0;
+static float*         s_chellBoneMats = NULL; // [numPoses * (numBones + 1) * 12] (last matrix per pose = weapon_bone!)
+static ChellSkinVert* s_chellSkinVerts = NULL;
+static int            s_chellCurPose = -1;
+
+static void load_chell_poses(void) {
+    if (s_chellBoneMats || !s_chellModel || !s_chellModel->loaded) return;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/models/models/player/chell_poses.p3a", P3_BASE_DIR);
+    FILE* f = fopen(path, "rb");
+    if (!f) return;
+    char magic[4];
+    int nPoses = 0, nBones = 0, nVerts = 0;
+    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "P3A1", 4) != 0 ||
+        fread(&nPoses, 4, 1, f) != 1 || fread(&nBones, 4, 1, f) != 1 || fread(&nVerts, 4, 1, f) != 1 ||
+        nPoses <= 0 || nPoses > 32 || nBones <= 0 || nBones > 128 || nVerts != s_chellModel->numVerts) {
+        fclose(f);
+        return;
+    }
+    size_t matFloats = (size_t)nPoses * (size_t)(nBones + 1) * 12;
+    s_chellBoneMats = (float*)malloc(matFloats * sizeof(float));
+    s_chellSkinVerts = (ChellSkinVert*)malloc((size_t)nVerts * sizeof(ChellSkinVert));
+    if (!s_chellBoneMats || !s_chellSkinVerts) {
+        free(s_chellBoneMats); s_chellBoneMats = NULL;
+        free(s_chellSkinVerts); s_chellSkinVerts = NULL;
+        fclose(f);
+        return;
+    }
+    if (fread(s_chellBoneMats, sizeof(float), matFloats, f) != matFloats ||
+        fread(s_chellSkinVerts, sizeof(ChellSkinVert), (size_t)nVerts, f) != (size_t)nVerts) {
+        free(s_chellBoneMats); s_chellBoneMats = NULL;
+        free(s_chellSkinVerts); s_chellSkinVerts = NULL;
+        fclose(f);
+        return;
+    }
+    fclose(f);
+    s_chellNumPoses = nPoses;
+    s_chellNumBones = nBones;
+    s_chellNumVerts = nVerts;
+    s_chellCurPose = -1;
+}
+
+static void apply_chell_pose(int poseIdx) {
+    if (!s_chellModel || !s_chellModel->loaded || !s_chellBoneMats || !s_chellSkinVerts) return;
+    if (poseIdx < 0 || poseIdx >= s_chellNumPoses || poseIdx == s_chellCurPose) return;
+    s_chellCurPose = poseIdx;
+    const float* mats = s_chellBoneMats + (size_t)poseIdx * (size_t)(s_chellNumBones + 1) * 12;
+    P3ModelVert* dst = s_chellModel->verts;
+    const ChellSkinVert* src = s_chellSkinVerts;
+    int nv = s_chellNumVerts;
+    int nb = s_chellNumBones;
+    for (int i = 0; i < nv; i++) {
+        int b0 = src[i].b0; if (b0 >= nb) b0 = 0;
+        const float* m0 = mats + b0 * 12;
+        float x = src[i].x, y = src[i].y, z = src[i].z;
+        dst[i].x = m0[0] * x + m0[1] * y + m0[2] * z + m0[3];
+        dst[i].y = m0[4] * x + m0[5] * y + m0[6] * z + m0[7];
+        dst[i].z = m0[8] * x + m0[9] * y + m0[10] * z + m0[11];
+    }
+    GSPGPU_FlushDataCache(dst, (size_t)nv * sizeof(P3ModelVert));
+}
 
 static void build_procedural_geo(void) {
     // 1. Portal oval disk (unit ellipse in local X/Y, z=0; scaled by halfW/halfH in model matrix)
@@ -181,8 +254,8 @@ void render_init(void) {
 
     build_procedural_geo();
 
-    // Preload & pin the Portal Gun viewmodel ONCE at boot before any map loads so its linear RAM
-    // stays permanently packed at the start of the heap (zero mid-heap fragmentation across chambers!).
+    // Preload & pin the Portal Gun viewmodel and Chell's player model ONCE at boot before any map loads
+    // so their linear RAM stays permanently packed at the start of the heap (zero fragmentation!).
     s_viewModel = model_load("models/weapons/w_portalgun.mdl");
     if (!s_viewModel) s_viewModel = model_load("models/weapons/v_portalgun.mdl");
     if (s_viewModel) {
@@ -190,6 +263,15 @@ void render_init(void) {
         for (int i = 0; i < s_viewModel->numMats; i++) {
             if (s_viewModel->mats[i].tex) s_viewModel->mats[i].tex->pinned = true;
         }
+    }
+    s_chellModel = model_load("models/player/chell.mdl");
+    if (s_chellModel) {
+        s_triedChell = true;
+        s_chellModel->pinned = true;
+        for (int i = 0; i < s_chellModel->numMats; i++) {
+            if (s_chellModel->mats[i].tex) s_chellModel->mats[i].tex->pinned = true;
+        }
+        load_chell_poses();
     }
 }
 
@@ -203,6 +285,8 @@ void render_shutdown(void) {
     if (s_laserVerts[0])   linearFree(s_laserVerts[0]);
     if (s_laserVerts[1])   linearFree(s_laserVerts[1]);
     if (s_fsClearVerts)    linearFree(s_fsClearVerts);
+    if (s_chellBoneMats)  { free(s_chellBoneMats); s_chellBoneMats = NULL; }
+    if (s_chellSkinVerts) { free(s_chellSkinVerts); s_chellSkinVerts = NULL; }
     shaderProgramFree(&s_worldProg); DVLB_Free(s_worldDvlb);
     shaderProgramFree(&s_modelProg); DVLB_Free(s_modelDvlb);
     shaderProgramFree(&s_uiProg);    DVLB_Free(s_uiDvlb);
@@ -556,11 +640,92 @@ static void build_vis_scene(VisScene* vis, const C3D_Mtx* view, const Frustum* f
 
             int dstSlot = (vis->numDyn < MAX_VIS_DYN) ? vis->numDyn++ : (MAX_VIS_DYN - 1);
             C3D_Mtx modelMtx;
-            mtx_model_from_source(&modelMtx, e->origin, e->angles.x, e->angles.y, e->angles.z, 1.0f);
+            // w_portalgun.mdl's barrel is 90 deg offset and shifted slightly forward from Hammer origin
+            float yawVis = (e->kind == ENT_WEAPON_PORTALGUN) ? (e->angles.y + 90.0f) : e->angles.y;
+            Vec3 posVis = e->origin;
+            if (e->kind == ENT_WEAPON_PORTALGUN) {
+                Vec3 pFwd;
+                angles_to_basis(0.0f, e->angles.y, 0.0f, &pFwd, NULL, NULL);
+                posVis = v3_sub(e->origin, v3_mul(pFwd, 7.0f));
+            }
+            mtx_model_from_source(&modelMtx, posVis, e->angles.x, yawVis, e->angles.z, 1.0f);
             VisDyn* vd = &vis->dyn[dstSlot];
             vd->entIdx = eIdx;
             Mtx_Multiply(&vd->mv, view, &modelMtx);
             map_leaf_ambient(v3_mul(v3_add(mn, mx), 0.5f), vd->amb);
+        }
+    }
+
+    // In see-through portal passes, render Chell using Valve's original chell_animations.mdl skeletal poses!
+    if (isPortalPass && !g_inTitleScreen && vis->numDyn < MAX_VIS_DYN) {
+        if (!s_triedChell) {
+            s_triedChell = true;
+            s_chellModel = model_load("models/player/chell.mdl");
+            if (s_chellModel) {
+                s_chellModel->pinned = true;
+                for (int mi = 0; mi < s_chellModel->numMats; mi++) {
+                    if (s_chellModel->mats[mi].tex) s_chellModel->mats[mi].tex->pinned = true;
+                }
+                load_chell_poses();
+            }
+        }
+        if (s_chellModel && s_chellModel->loaded) {
+            // Frustum, clip-plane, and distance cull Chell FIRST so she costs 0 CPU & 0 GPU triangles when not in view!
+            Vec3 feet = v3(g_player.pos.x, g_player.pos.y, g_player.pos.z - (g_player.crouched ? 18.0f : 34.0f));
+            Vec3 cMin = v3(feet.x - 24.0f, feet.y - 24.0f, feet.z - 2.0f);
+            Vec3 cMax = v3(feet.x + 24.0f, feet.y + 24.0f, feet.z + (g_player.crouched ? 60.0f : 76.0f));
+            Vec3 cMid = v3(feet.x, feet.y, feet.z + 36.0f);
+            bool chellVis = (v3_len2(v3_sub(camPos, cMid)) <= 650.0f * 650.0f) &&
+                            (!hasClipPlane || !aabb_behind_plane(cMin, cMax, clipCenter, clipNormal)) &&
+                            frustum_test_aabb(fr, cMin, cMax);
+            if (chellVis) {
+                // Select the exact original Valve animation frame from chell_poses.p3a:
+                // 0: a_idle, 1: a_idle_PORTALGUN, 2: a_CROUCHidle_PORTALGUN, 3: a_CrouchIdle,
+                // 4: @portalgun_standing_jump, 5: @standing_jump, 6: a_stand_fire_PORTALGUN,
+                // 7..10: a_runN_PORTALGUN (4-frame cycle), 11..14: a_runN (4-frame cycle)
+                bool hasGun = g_player.hasPortalGun;
+                float horizSpd = sqrtf(g_player.vel.x * g_player.vel.x + g_player.vel.y * g_player.vel.y);
+                int poseIdx = hasGun ? 1 : 0;
+                if (!g_player.onGround) {
+                    poseIdx = hasGun ? 4 : 5;
+                } else if (g_player.crouched) {
+                    poseIdx = hasGun ? 2 : 3;
+                } else if (hasGun && g_player.gunRecoil > 0.15f) {
+                    poseIdx = 6;
+                } else if (horizSpd > 22.0f) {
+                    int runPhase = ((int)(g_player.gunBob * 0.50f)) & 3;
+                    poseIdx = (hasGun ? 7 : 11) + runPhase;
+                }
+                apply_chell_pose(poseIdx);
+
+                // Valve chell_animations.mdl poses are Z-up facing +Y; yaw - 90 aligns local +Y with g_player.yaw!
+                C3D_Mtx cm;
+                if (s_chellBoneMats) {
+                    mtx_model_from_source(&cm, feet, 0.0f, g_player.yaw - 90.0f, 0.0f, 1.0f);
+                } else {
+                    mtx_model_from_source(&cm, feet, 90.0f, g_player.yaw, 0.0f, 1.0f);
+                }
+                VisDyn* vd = &vis->dyn[vis->numDyn++];
+                vd->entIdx = -2; // sentinel for Chell player model
+                Mtx_Multiply(&vd->mv, view, &cm);
+                vd->amb[0] = s_playerAmb[0]; vd->amb[1] = s_playerAmb[1]; vd->amb[2] = s_playerAmb[2];
+
+                // Attach w_portalgun.mdl directly to Valve's real weapon_bone matrix from chell_animations.mdl!
+                if (hasGun && s_viewModel && s_viewModel->loaded && s_chellBoneMats && s_chellCurPose >= 0 && vis->numDyn < MAX_VIS_DYN) {
+                    const float* wm = s_chellBoneMats + ((size_t)s_chellCurPose * (size_t)(s_chellNumBones + 1) + (size_t)s_chellNumBones) * 12;
+                    C3D_Mtx wbMtx, worldGun;
+                    Mtx_Zeros(&wbMtx);
+                    wbMtx.r[0].x = wm[0]; wbMtx.r[0].y = wm[1]; wbMtx.r[0].z = wm[2];  wbMtx.r[0].w = wm[3];
+                    wbMtx.r[1].x = wm[4]; wbMtx.r[1].y = wm[5]; wbMtx.r[1].z = wm[6];  wbMtx.r[1].w = wm[7];
+                    wbMtx.r[2].x = wm[8]; wbMtx.r[2].y = wm[9]; wbMtx.r[2].z = wm[10]; wbMtx.r[2].w = wm[11];
+                    wbMtx.r[3].w = 1.0f;
+                    Mtx_Multiply(&worldGun, &cm, &wbMtx);
+                    VisDyn* gvd = &vis->dyn[vis->numDyn++];
+                    gvd->entIdx = -3; // sentinel for Chell's third-person Portal Gun
+                    Mtx_Multiply(&gvd->mv, view, &worldGun);
+                    gvd->amb[0] = s_playerAmb[0]; gvd->amb[1] = s_playerAmb[1]; gvd->amb[2] = s_playerAmb[2];
+                }
+            }
         }
     }
 
@@ -767,8 +932,22 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
         C3D_FVUnifSet(GPU_VERTEX_SHADER, u_mLightDir, 0.35f, 0.45f, 0.82f, 0.55f);
 
         for (int i = 0; i < vis->numDyn; i++) {
-            const Entity* e = &g_ents[vis->dyn[i].entIdx];
             float amb[3] = { vis->dyn[i].amb[0], vis->dyn[i].amb[1], vis->dyn[i].amb[2] };
+            if (vis->dyn[i].entIdx == -2) {
+                if (s_chellModel && s_chellModel->loaded) {
+                    C3D_CullFace(GPU_CULL_NONE);
+                    draw_studio_model(s_chellModel, 0, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, 0);
+                    C3D_CullFace(GPU_CULL_BACK_CCW);
+                }
+                continue;
+            }
+            if (vis->dyn[i].entIdx == -3) {
+                if (s_viewModel && s_viewModel->loaded) {
+                    draw_studio_model(s_viewModel, 0, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, 0);
+                }
+                continue;
+            }
+            const Entity* e = &g_ents[vis->dyn[i].entIdx];
             int meshLim = (e->isIncineratorDoor && e->progress > 0.5f && e->model && e->model->numMeshes >= 2) ? 1 : 0;
             draw_studio_model(e->model, e->skin, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, meshLim);
         }
@@ -780,7 +959,8 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
     }
 
     // 4. High Energy Pellets, Portaling Rockets, Rocket Turret Launcher Pods & GLaDOS Fight / Ending 3D FX
-    bool anyProj = (g_neurotoxinActive || g_endingPhase != END_NONE);
+    bool hasThirdPersonFlash = (!drawTranslucent && g_player.hasPortalGun && g_player.gunRecoil > 0.12f);
+    bool anyProj = (g_neurotoxinActive || g_endingPhase != END_NONE || hasThirdPersonFlash);
     if (!anyProj) for (int i = 0; i < MAX_ENERGYBALLS; i++) if (g_balls[i].active) { anyProj = true; break; }
     if (!anyProj) for (int i = 0; i < MAX_ROCKETS; i++) if (g_rockets[i].active) { anyProj = true; break; }
     if (!anyProj) {
@@ -803,6 +983,25 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wProj, proj);
         C3D_TexBind(0, tex_white());
 
+        if (hasThirdPersonFlash) {
+            Vec3 aimFwd, aimRight;
+            angles_to_basis(g_player.pitch, g_player.yaw, 0.0f, &aimFwd, &aimRight, NULL);
+            float feetOff = g_player.crouched ? 18.0f : (!g_player.onGround ? 28.0f : 34.0f);
+            float gunZ = g_player.crouched ? 27.0f : (!g_player.onGround ? 42.0f : 46.0f);
+            Vec3 tip = v3(g_player.pos.x, g_player.pos.y, g_player.pos.z - feetOff + gunZ);
+            tip = v3_add(tip, v3_mul(aimFwd, 27.0f));
+            tip = v3_add(tip, v3_mul(aimRight, 5.0f));
+            bool isOrange = (g_lastFiredPortal == 1);
+            float fls = clampf(g_player.gunRecoil, 0.2f, 1.0f);
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, isOrange ? 1.0f : 0.18f, isOrange ? 0.56f : 0.78f, isOrange ? 0.10f : 1.0f, 1.0f);
+            C3D_Mtx m, mv;
+            Mtx_Identity(&m);
+            Mtx_Translate(&m, tip.x, tip.y, tip.z, true);
+            Mtx_Scale(&m, 0.55f * fls, 0.55f * fls, 0.55f * fls);
+            Mtx_Multiply(&mv, view, &m);
+            C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
+            C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
+        }
         C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 1.0f, 0.85f, 0.25f, 1.0f);
         for (int i = 0; i < MAX_ENERGYBALLS; i++) {
             if (!g_balls[i].active) continue;
@@ -1130,7 +1329,7 @@ static void draw_portal_rims(const C3D_Mtx* proj, const C3D_Mtx* view, bool fill
 }
 
 static void draw_portal_viewmodel(float fovY, float iod, float timeSec) {
-    if (!g_player.hasPortalGun) return;
+    if (!g_player.hasPortalGun || g_player.dead || g_wakeupTimer > 0.0f) return;
     if (!s_viewModel || !s_viewModel->loaded || !strstr(s_viewModel->name, "portalgun")) {
         s_viewModel = model_load("models/weapons/w_portalgun.mdl");
         if (!s_viewModel) s_viewModel = model_load("models/weapons/v_portalgun.mdl");
@@ -1154,17 +1353,17 @@ static void draw_portal_viewmodel(float fovY, float iod, float timeSec) {
     Mtx_PerspStereoTilt(&vmProj, fovY, C3D_AspectRatioTop, 2.0f, 120.0f, iod * 0.12f, 13.5f, false);
 
     Vec3 mc = v3_mul(v3_add(s_viewModel->mn, s_viewModel->mx), 0.5f);
-    float s = 0.42f;
+    float s = 0.54f;
     C3D_Mtx mv;
     Mtx_Zeros(&mv);
     if (strstr(s_viewModel->name, "w_portalgun")) {
-        mv.r[0].x =  s;  mv.r[0].w =  4.4f + bobX - mc.x * s;
-        mv.r[1].y =  s;  mv.r[1].w = -3.8f - bobY + recoil * 0.20f - mc.y * s;
-        mv.r[2].z =  s;  mv.r[2].w = -11.5f + recoil - mc.z * s;
+        mv.r[0].x =  s;  mv.r[0].w =  4.6f + bobX - mc.x * s;
+        mv.r[1].y =  s;  mv.r[1].w = -4.4f - bobY + recoil * 0.22f - mc.y * s;
+        mv.r[2].z =  s;  mv.r[2].w = -9.2f + recoil - mc.z * s;
     } else {
-        mv.r[0].y = -s;  mv.r[0].w =  4.2f + bobX + mc.y * s;
-        mv.r[1].z =  s;  mv.r[1].w = -3.8f - bobY + recoil * 0.15f - mc.z * s;
-        mv.r[2].x = -s;  mv.r[2].w = -11.0f + recoil + mc.x * s;
+        mv.r[0].y = -s;  mv.r[0].w =  4.4f + bobX + mc.y * s;
+        mv.r[1].z =  s;  mv.r[1].w = -4.4f - bobY + recoil * 0.18f - mc.z * s;
+        mv.r[2].x = -s;  mv.r[2].w = -8.8f + recoil + mc.x * s;
     }
     mv.r[3].w = 1.0f;
 
@@ -1227,6 +1426,7 @@ void render_begin_frame(float timeSec, bool stereoOn, bool allowPortalViews) {
     Vec3 eye = player_eye_pos();
     float camPitch = g_player.pitch;
     float camYaw = g_player.yaw;
+    float camRoll = 0.0f;
     if (g_inTitleScreen) {
         eye = v3_add(g_player.spawnPos, v3(0.0f, 0.0f, 28.0f));
         camYaw = g_player.spawnYaw + sinf(timeSec * 0.28f) * 26.0f;
@@ -1235,6 +1435,17 @@ void render_begin_frame(float timeSec, bool stereoOn, bool allowPortalViews) {
         eye = g_endingCamPos;
         camYaw = g_endingCamYaw;
         camPitch = g_endingCamPitch;
+    } else if (g_wakeupTimer > 0.0f) {
+        // Chell waking up on the relaxation vault bed (rises from lying down to standing)
+        float u = clampf(g_wakeupTimer / 2.4f, 0.0f, 1.0f);
+        float ease = u * u * (3.0f - 2.0f * u);
+        eye.z -= ease * 22.0f;
+        camPitch = -38.0f * ease;
+    } else if (g_player.dead) {
+        // Original HL2/Portal death: camera falls sideways (roll ~78 deg) onto the floor!
+        float u = clampf(1.0f - g_player.deathTimer / 0.75f, 0.0f, 1.0f);
+        eye.z -= u * 24.0f;
+        camRoll = u * 78.0f;
     } else if (g_screenShake > 0.01f) {
         float sh = g_screenShake;
         eye.x += sinf(timeSec * 47.0f) * 3.8f * sh;
@@ -1244,7 +1455,7 @@ void render_begin_frame(float timeSec, bool stereoOn, bool allowPortalViews) {
         camPitch += cosf(timeSec * 43.0f) * 1.4f * sh;
     }
     Vec3 fwd, right, up;
-    angles_to_basis(camPitch, camYaw, 0.0f, &fwd, &right, &up);
+    angles_to_basis(camPitch, camYaw, camRoll, &fwd, &right, &up);
 
     float fovY = C3D_AngleFromDegrees(68.0f);
     float zNear = 4.0f, zFar = stereoOn ? 3200.0f : 4500.0f;
@@ -1443,6 +1654,8 @@ void render_top_eye(C3D_RenderTarget* target, float iod, float timeSec, float fp
             int refVal = i + 1;
 
             // Step A: Write refVal into stencil for visible pixels of portal A's oval
+            C3D_AlphaTest(false, GPU_GREATER, 0);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
             C3D_StencilTest(true, GPU_ALWAYS, refVal, 0xFF, 0xFF);
             C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE);
             C3D_DepthTest(true, GPU_GEQUAL, (GPU_WRITEMASK)0);

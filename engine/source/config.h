@@ -25,7 +25,9 @@ typedef struct {
     bool show_minimap;      // Optional bottom-screen minimap (OFF by default to avoid puzzle spoilers)
     bool auto_dual_portal;  // Allow both portals immediately even in early chambers if toggled
     float stereo_depth;     // Multiplier for 3D slider IOD (default 1.0)
-    int target_fps;         // 30 or 60 FPS target (default 30)
+    int target_fps;         // 30 or 60 FPS target (default 60)
+    bool subtitles;         // Show GLaDOS dialogue subtitles (default ON)
+    int death_mode;         // 0 = Safe Nearby Spot (default), 1 = Reload Last Save (classic)
 } GameConfig;
 
 extern GameConfig g_cfg;

@@ -66,6 +66,7 @@ static uint8_t s_introDoneMask = 0;
 static float   s_introLookAccum = 0.0f;
 static float   s_introMoveAccum = 0.0f;
 static float   s_introPulseTime = 0.0f;
+static float   s_introAllDoneTimer = 0.0f;
 static bool    s_introWasWaiting = false;
 static float   s_introOpenBanner = 0.0f;
 
@@ -74,6 +75,7 @@ void ui_reset_intro_tutorial(void) {
     s_introLookAccum = 0.0f;
     s_introMoveAccum = 0.0f;
     s_introPulseTime = 0.0f;
+    s_introAllDoneTimer = 0.0f;
     s_introWasWaiting = false;
     s_introOpenBanner = 0.0f;
 }
@@ -106,6 +108,13 @@ static void update_intro_tutorial(float dt) {
 
         if (s_introDoneMask != prev) {
             sound_play(SND_BUTTON, 0.35f);
+        }
+
+        uint8_t allMask = (g_cfg.control_scheme == CTRL_GYRO)
+            ? (INTRO_BIT_LOOK | INTRO_BIT_MOVE | INTRO_BIT_JUMP | INTRO_BIT_CROUCH | INTRO_BIT_USE | INTRO_BIT_RESET)
+            : (INTRO_BIT_LOOK | INTRO_BIT_MOVE | INTRO_BIT_JUMP | INTRO_BIT_CROUCH | INTRO_BIT_USE);
+        if ((s_introDoneMask & allMask) == allMask) {
+            s_introAllDoneTimer += dt;
         }
     } else {
         if (s_introWasWaiting) {
@@ -794,14 +803,14 @@ void ui_update(float dt, float fps) {
         }
 
         if (s_page == PAGE_OPTIONS) {
-            // Clean Options menu (10 items, including 30 / 60 FPS toggle!)
-            const int n = 10;
+            // Clean Options menu (12 items, including Subtitles & Death Respawn mode!)
+            const int n = 12;
             if (kDown & KEY_DUP) s_cursor = (s_cursor + n - 1) % n;
             if (kDown & KEY_DDOWN) s_cursor = (s_cursor + 1) % n;
             int lr = (kDown & KEY_DRIGHT) ? 1 : ((kDown & KEY_DLEFT) ? -1 : 0);
             bool act = (kDown & KEY_A) != 0;
-            if (tap && ty >= 29 && ty < 29 + n * 19) {
-                s_cursor = (ty - 29) / 19;
+            if (tap && ty >= 28 && ty < 28 + n * 16) {
+                s_cursor = (ty - 28) / 16;
                 act = true;
             }
             if (act || lr != 0) {
@@ -820,6 +829,8 @@ void ui_update(float dt, float fps) {
                         break;
                     case 8: g_cfg.show_minimap = !g_cfg.show_minimap; break;
                     case 9: g_cfg.show_fps = !g_cfg.show_fps; break;
+                    case 10: g_cfg.subtitles = !g_cfg.subtitles; break;
+                    case 11: g_cfg.death_mode = g_cfg.death_mode ? 0 : 1; break;
                 }
                 config_save();
                 sound_play(SND_BUTTON, 0.5f);
@@ -1146,7 +1157,7 @@ static void draw_menu_screen(void) {
         draw_button(6, 3, 66, 20, "< BACK", false, 0.2f, 0.7f, 1.0f);
         ui_text_centered(72, 0, 248, 26, 1.0f, 0.30f, 0.85f, 1.0f, "OPTIONS");
 
-        char lines[10][64];
+        char lines[12][64];
         snprintf(lines[0], 64, "Controls: %s", config_scheme_name(g_cfg.control_scheme));
         snprintf(lines[1], 64, "Look Sensitivity: %.1fx", g_cfg.sensitivity);
         snprintf(lines[2], 64, "Invert Y (ABXY/Touch/Stick): %s", g_cfg.invert_y ? "ON" : "OFF");
@@ -1157,12 +1168,14 @@ static void draw_menu_screen(void) {
         snprintf(lines[7], 64, "Target Frame Rate: %d FPS", g_cfg.target_fps == 60 ? 60 : 30);
         snprintf(lines[8], 64, "Bottom Screen Minimap: %s", g_cfg.show_minimap ? "ON" : "OFF");
         snprintf(lines[9], 64, "Show FPS Counter: %s", g_cfg.show_fps ? "ON" : "OFF");
+        snprintf(lines[10], 64, "Dialogue Subtitles: %s", g_cfg.subtitles ? "ON" : "OFF");
+        snprintf(lines[11], 64, "Death Respawn: %s", g_cfg.death_mode ? "LAST SAVE" : "SAFE SPOT");
 
-        for (int i = 0; i < 10; i++) {
-            float y = 29.0f + i * 19.0f;
+        for (int i = 0; i < 12; i++) {
+            float y = 28.0f + i * 16.0f;
             bool sel = (i == s_cursor);
-            if (sel) ui_rect(4, y, 312, 18, 0.16f, 0.40f, 0.58f, 1.0f);
-            ui_text(10, y + 5, 1.0f, sel ? 1.0f : 0.85f, sel ? 1.0f : 0.90f, sel ? 1.0f : 0.96f, 1.0f, lines[i]);
+            if (sel) ui_rect(4, y, 312, 15, 0.16f, 0.40f, 0.58f, 1.0f);
+            ui_text(10, y + 4, 1.0f, sel ? 1.0f : 0.85f, sel ? 1.0f : 0.90f, sel ? 1.0f : 0.96f, 1.0f, lines[i]);
         }
         ui_rect(0, 222, 320, 18, 0.05f, 0.07f, 0.09f, 1.0f);
         ui_text(6, 227, 1.0f, 0.65f, 0.80f, 0.92f, 1.0f, config_scheme_desc(g_cfg.control_scheme));
@@ -1606,6 +1619,20 @@ void ui_draw_top_hud(float fps) {
         return;
     }
 
+    // Chell wake-up fade (relaxation vault eyes opening)
+    if (g_wakeupTimer > 0.0f) {
+        float fade = clampf((g_wakeupTimer - 1.1f) / 1.3f, 0.0f, 1.0f);
+        if (fade > 0.01f) ui_rect(0, 0, 400, 240, 0.0f, 0.0f, 0.0f, fade);
+    }
+
+    // Authentic HL2/Portal Death Screen overlay: crimson tint only (NO death text!), waits for player input
+    if (g_player.dead) {
+        float u = clampf(1.0f - g_player.deathTimer / 0.75f, 0.0f, 1.0f);
+        ui_rect(0, 0, 400, 240, 0.50f * (1.0f - u * 0.45f), 0.02f, 0.02f, 0.28f + u * 0.42f);
+        ui_flush();
+        return;
+    }
+
     // Ending cutscene overlay: hide crosshair/HUD during parking lot & cake room, render white/black fades!
     if (g_endingPhase != END_NONE) {
         if (g_endingFade > 0.005f) {
@@ -1687,9 +1714,9 @@ void ui_draw_top_hud(float fps) {
         ui_text(294, 11, 1.0f, 1.0f, 0.72f, 0.22f, 1.0f, tbuf);
     }
 
-    // Toxic goo / poison 4-second countdown vignette & warning bar
+    // Toxic goo / poison 3-second countdown vignette & warning bar
     if (g_player.poisonTimer > 0.02f) {
-        float frac = clampf(g_player.poisonTimer / 4.0f, 0.0f, 1.0f);
+        float frac = clampf(g_player.poisonTimer / 3.0f, 0.0f, 1.0f);
         float a = 0.18f + 0.42f * frac;
         // Subtle toxic edge glow
         ui_rect(0, 0, 400, 10, 0.45f * frac + 0.20f, 0.65f * (1.0f - frac * 0.6f), 0.08f, a);
@@ -1697,7 +1724,7 @@ void ui_draw_top_hud(float fps) {
         ui_rect(0, 10, 10, 220, 0.45f * frac + 0.20f, 0.65f * (1.0f - frac * 0.6f), 0.08f, a);
         ui_rect(390, 10, 10, 220, 0.45f * frac + 0.20f, 0.65f * (1.0f - frac * 0.6f), 0.08f, a);
         if (g_player.inPoison) {
-            float rem = fmaxf(0.0f, 4.0f - g_player.poisonTimer);
+            float rem = fmaxf(0.0f, 3.0f - g_player.poisonTimer);
             char pbuf[32];
             snprintf(pbuf, sizeof(pbuf), "TOXIC HAZARD  %.1fs", rem);
             ui_rect(126, 26, 148, 22, 0.14f, 0.05f, 0.04f, 0.84f);
@@ -1719,7 +1746,7 @@ void ui_draw_top_hud(float fps) {
     }
 
     bool showIntroCard = (g_map.loaded && strncmp(g_map.name, "testchmb_a_00", 13) == 0 &&
-                          (g_portalTimerActive || s_introOpenBanner > 0.0f));
+                          ((g_portalTimerActive && s_introAllDoneTimer < 3.0f) || s_introOpenBanner > 0.0f));
 
     if (showIntroCard) {
         if (g_portalTimerActive) {
@@ -1870,6 +1897,44 @@ void ui_draw_top_hud(float fps) {
         float my = showIntroCard ? 28.0f : 206.0f;
         ui_rect((400.0f - w) * 0.5f, my, w, 19, 0.05f, 0.08f, 0.12f, 0.78f * a);
         ui_text_centered(0, my, 400.0f, 19, 1.0f, 0.95f, 0.98f, 1.0f, g_player.hudMessage);
+    }
+
+    // Source-style GLaDOS Dialogue Subtitles (drawn LAST so nothing can overdraw them!)
+    if (g_cfg.subtitles && !g_inPauseMenu && !g_inCredits) {
+        const char* sub = sound_current_subtitle();
+        if (sub && sub[0]) {
+            char linesSub[3][62];
+            memset(linesSub, 0, sizeof(linesSub));
+            int nLines = 0;
+            const char* cur = sub;
+            while (*cur && nLines < 3) {
+                while (*cur == ' ') cur++;
+                if (!*cur) break;
+                int rem = (int)strlen(cur);
+                if (rem <= 58 || nLines == 2) {
+                    strncpy(linesSub[nLines], cur, 58);
+                    linesSub[nLines][58] = 0;
+                    nLines++;
+                    break;
+                }
+                int brk = 58;
+                while (brk > 20 && cur[brk] != ' ') brk--;
+                if (brk <= 20) brk = 58;
+                memcpy(linesSub[nLines], cur, (size_t)brk);
+                linesSub[nLines][brk] = 0;
+                nLines++;
+                cur += brk;
+            }
+            if (nLines > 0) {
+                float bh = 6.0f + (float)nLines * 11.0f;
+                float by = showIntroCard ? (144.0f - bh) : (234.0f - bh);
+                ui_rect(14.0f, by, 372.0f, bh, 0.03f, 0.04f, 0.06f, 0.84f);
+                ui_rect_outline(14.0f, by, 372.0f, bh, 1.0f, 0.85f, 0.72f, 0.38f, 0.55f);
+                for (int li = 0; li < nLines; li++) {
+                    ui_text_centered(14.0f, by + 3.0f + (float)li * 11.0f, 372.0f, 10.0f, 1.0f, 1.0f, 0.94f, 0.72f, linesSub[li]);
+                }
+            }
+        }
     }
 
     ui_flush();

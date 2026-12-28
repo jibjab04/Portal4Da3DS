@@ -44,12 +44,21 @@ void portal_update_aim(void) {
 }
 
 void portal_fizzle_all(void) {
-    if (g_portals[0].active || g_portals[1].active) {
+    bool did = false;
+    // Never fizzle a fixed map portal color that the player doesn't own yet (e.g. orange portal in Ch 02-10!)
+    if (g_portals[0].active && g_player.canBlue) {
         g_portals[0].active = false;
-        g_portals[1].active = false;
         g_portals[0].attachedEnt = -1;
+        if (g_lastFiredPortal == 0) g_lastFiredPortal = -1;
+        did = true;
+    }
+    if (g_portals[1].active && g_player.canOrange) {
+        g_portals[1].active = false;
         g_portals[1].attachedEnt = -1;
-        g_lastFiredPortal = -1;
+        if (g_lastFiredPortal == 1) g_lastFiredPortal = -1;
+        did = true;
+    }
+    if (did) {
         sound_play(SND_PORTAL_FIZZLE, 0.8f);
     }
 }
@@ -306,6 +315,10 @@ void portal_place_direct(int id, Vec3 pos, float pitchDeg, float yawDeg, float r
         }
         // Rebuild upright right/up basis for the snapped wall normal
         build_portal_basis(normal, yawDeg, &right, &up);
+    } else {
+        // Snap flush onto the exact wall surface so the portal disk is never recessed behind the brush!
+        surfPos = chk.endpos;
+        normal = v3_norm(chk.normal);
     }
 
     Vec3 pr = v3_norm(v3_cross(up, normal));
@@ -316,7 +329,7 @@ void portal_place_direct(int id, Vec3 pos, float pitchDeg, float yawDeg, float r
     p->normal = normal;
     p->right = pr;
     p->up = pu;
-    p->center = v3_add(surfPos, v3_mul(normal, 1.2f));
+    p->center = v3_add(surfPos, v3_mul(normal, 1.6f));
     p->cluster = map_point_cluster(v3_add(surfPos, v3_mul(normal, 14.0f)));
     p->attachedEnt = -1;
     p->openAnim = 1.0f;
@@ -494,8 +507,10 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
         // Transform velocity ("speedy thing goes in, speedy thing comes out!")
         Vec3 newVel = portal_transform_dir(i, *vel);
         float speedOut = v3_dot(newVel, b->normal);
-        // Compensate for early floor-portal entry height (dCurr > 0) so deep pit flings (Ch 10/12/18!) keep full fall energy!
-        if (isPlayer && a->normal.z > 0.7f && vInto < -200.0f && dCurr > 1.0f) {
+        bool floorToFloor = (a->normal.z > 0.65f && b->normal.z > 0.65f);
+        // Compensate for early floor-portal entry height (dCurr > 0) ONLY on fast flings to non-horizontal
+        // portals (Ch 10/12/18 angled panel chains) — never add phantom energy in floor-to-floor loops!
+        if (isPlayer && !floorToFloor && a->normal.z > 0.7f && b->normal.z < 0.85f && vInto < -320.0f && dCurr > 1.0f) {
             float fullSpd = sqrtf(vInto * vInto + 2.0f * 600.0f * dCurr);
             if (fullSpd > speedOut) {
                 newVel = v3_add(newVel, v3_mul(b->normal, fullSpd - speedOut));
@@ -503,9 +518,8 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
             }
         }
         // Portal 1 fling funneling / straightening: on fast player flings, damp oblique entry skew
-        // (especially sideways velocity rotated by floor portal placement yaw) and channel full kinetic energy
-        // dead-straight along exit portal normal b->normal (essential for Ch 18's giant angled-panel jumps!)
-        if (isPlayer && speedOut > 260.0f) {
+        // and channel kinetic energy straight along exit portal normal b->normal (Ch 18 angled jumps!)
+        if (isPlayer && !floorToFloor && speedOut > 260.0f) {
             float totalSpd = v3_len(newVel);
             float maxAlign = (b->normal.z <= 0.85f) ? 1.0f : 0.75f;
             float align = clampf((speedOut - 260.0f) / 160.0f, 0.0f, 1.0f) * maxAlign;
@@ -518,13 +532,23 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
                      v3_add(v3_mul(b->right, tRight), v3_mul(b->up, tUp)));
             speedOut = normSpd;
         }
-        // Ensure a gentle minimum exit pop so gravity-affected player/cubes don't fall back into floor/tilted portals
-        if (isPlayer && b->normal.z > 0.5f && speedOut < 260.0f) {
-            newVel = v3_add(newVel, v3_mul(b->normal, 260.0f - speedOut));
+        // Preserve real momentum on floor-to-floor loops (no free 260 u/s bounce boost!), only keeping
+        // a tiny 80 u/s clearance pop so players/cubes don't re-enter immediately at rest.
+        if (isPlayer && !floorToFloor && b->normal.z > 0.5f && speedOut < 200.0f && speedOut > 120.0f) {
+            newVel = v3_add(newVel, v3_mul(b->normal, 200.0f - speedOut));
         } else if (isPlayer && speedOut < 80.0f) {
             newVel = v3_add(newVel, v3_mul(b->normal, 80.0f - speedOut));
         } else if (!isPlayer && b->normal.z > 0.5f && speedOut < 80.0f) {
             newVel = v3_add(newVel, v3_mul(b->normal, 80.0f - speedOut));
+        }
+        // Slight damping on pure floor-to-floor loops so entering slightly above the floor plane never compounds speed
+        if (isPlayer && floorToFloor) {
+            float capSpd = v3_len(*vel) * 0.96f;
+            float outSpd = v3_len(newVel);
+            if (outSpd > capSpd && outSpd > 120.0f) {
+                float target = fmaxf(capSpd, 120.0f);
+                newVel = v3_mul(newVel, target / outSpd);
+            }
         }
 
         // Clamp extreme terminal velocity

@@ -60,6 +60,7 @@ typedef enum {
     ENT_INFO_TARGET,
     ENT_TRIGGER_GRAVITY,
     ENT_VGUI_SCREEN,
+    ENT_SECURITY_CAMERA,
 } EntKind;
 
 typedef enum {
@@ -225,6 +226,9 @@ typedef struct {
     float health;
     float hurtTimer;
     float hurtFlash;
+    bool  dead;
+    float deathTimer;
+    char  deathMsg[64];
     Vec3 spawnPos;
     float spawnYaw;
     Vec3 checkpointPos;
@@ -280,8 +284,18 @@ extern Vec3 g_endingCamPos;
 extern float g_endingCamYaw;
 extern float g_endingCamPitch;
 extern float g_screenShake;
+extern float g_wakeupTimer;
 
 void entity_clear(void);
+void entity_clear_io_queue(void);
+int  entity_io_max(void);
+bool entity_io_get(int idx, char* target, size_t tSz, char* input, size_t iSz, char* param, size_t pSz,
+                   float* timer, uint32_t* selfKey, uint32_t* actKey);
+int  entity_dynout_count(void);
+bool entity_dynout_get(int idx, uint32_t* entKey, EntOutput* outCopy);
+void entity_dynout_clear(void);
+void entity_dynout_add(int entIdx, const EntOutput* outCopy);
+void entity_rebuild_indices(void);
 void entity_spawn_from_map(void);
 void entity_sync_parents(void);
 void entity_wake_near(Vec3 pos, float radius);

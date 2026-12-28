@@ -2,7 +2,9 @@
 #include "portal.h"
 #include "sound.h"
 #include "config.h"
+#include "input.h"
 #include "ui.h"
+#include "save.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +40,7 @@ Vec3 g_endingCamPos = { 0, 0, 0 };
 float g_endingCamYaw = 0.0f;
 float g_endingCamPitch = 0.0f;
 float g_screenShake = 0.0f;
+float g_wakeupTimer = 0.0f;
 static float s_endExplodeTick = 0.0f;
 static bool  s_endCandleOut = false;
 
@@ -241,6 +244,55 @@ void entity_wake_near(Vec3 pos, float radius) {
     }
 }
 
+void entity_clear_io_queue(void) {
+    memset(s_ioQueue, 0, sizeof(s_ioQueue));
+}
+
+int entity_io_max(void) {
+    return MAX_IO_QUEUE;
+}
+
+bool entity_io_get(int idx, char* target, size_t tSz, char* input, size_t iSz, char* param, size_t pSz,
+                   float* timer, uint32_t* selfKey, uint32_t* actKey) {
+    if (idx < 0 || idx >= MAX_IO_QUEUE || !s_ioQueue[idx].used) return false;
+    const IoEvent* ev = &s_ioQueue[idx];
+    if (target && tSz > 0) { strncpy(target, ev->target, tSz - 1); target[tSz - 1] = 0; }
+    if (input  && iSz > 0) { strncpy(input,  ev->input,  iSz - 1); input[iSz - 1]  = 0; }
+    if (param  && pSz > 0) { strncpy(param,  ev->param,  pSz - 1); param[pSz - 1]  = 0; }
+    if (timer)   *timer   = ev->timer;
+    if (selfKey) *selfKey = (ev->selfIdx >= 0 && ev->selfIdx < g_entCount && g_ents[ev->selfIdx].used) ? g_ents[ev->selfIdx].saveKey : 0;
+    if (actKey)  *actKey  = (ev->activatorIdx >= 0 && ev->activatorIdx < g_entCount && g_ents[ev->activatorIdx].used) ? g_ents[ev->activatorIdx].saveKey : 0;
+    return true;
+}
+
+int entity_dynout_count(void) {
+    return s_dynOutCount;
+}
+
+bool entity_dynout_get(int idx, uint32_t* entKey, EntOutput* outCopy) {
+    if (idx < 0 || idx >= s_dynOutCount) return false;
+    int ei = s_dynOuts[idx].entIdx;
+    if (ei < 0 || ei >= g_entCount || !g_ents[ei].used) return false;
+    if (entKey) *entKey = g_ents[ei].saveKey;
+    if (outCopy) *outCopy = s_dynOuts[idx].out;
+    return true;
+}
+
+void entity_dynout_clear(void) {
+    s_dynOutCount = 0;
+}
+
+void entity_dynout_add(int entIdx, const EntOutput* outCopy) {
+    if (!outCopy || entIdx < 0 || entIdx >= g_entCount || s_dynOutCount >= MAX_DYN_OUTPUTS) return;
+    s_dynOuts[s_dynOutCount].entIdx = entIdx;
+    s_dynOuts[s_dynOutCount].out = *outCopy;
+    s_dynOutCount++;
+}
+
+void entity_rebuild_indices(void) {
+    rebuild_fast_indices();
+}
+
 void entity_clear(void) {
     memset(g_ents, 0, sizeof(g_ents));
     g_entCount = 0;
@@ -272,6 +324,7 @@ void entity_clear(void) {
     g_endingTimer = 0.0f;
     g_endingFade = 0.0f;
     g_screenShake = 0.0f;
+    g_wakeupTimer = 0.0f;
     s_endExplodeTick = 0.0f;
     s_endCandleOut = false;
     sound_set_elevator_moving(false, 0.0f);
@@ -321,6 +374,11 @@ static void parse_output_buf(EntOutput* arr, int* count, int maxCount, const cha
 
 void entity_queue_input_ex(const char* targetName, const char* inputName, const char* param, float delay, int selfIdx, int activatorIdx) {
     if (!targetName || !targetName[0] || !inputName || !inputName[0]) return;
+    // Trim overly long opening silence before GLaDOS welcomes Chell in Chamber 00
+    if (g_playTimeSec < 5.0f && strncmp(g_map.name, "testchmb_a_00", 13) == 0 &&
+        delay > 1.5f && strstr(targetName, "scene") != NULL) {
+        delay *= 0.35f;
+    }
     for (int i = 0; i < MAX_IO_QUEUE; i++) {
         if (!s_ioQueue[i].used) {
             s_ioQueue[i].used = true;
@@ -452,7 +510,19 @@ static void spawn_from_template(Entity* tpl, bool useMaker, Vec3 makerOrigin, Ve
             if (!wildcard_match(pool->names[t], src->targetname)) continue;
 
             int dstIdx = -1;
-            for (int s = 0; s < g_entCount; s++) {
+            if (singleCube && src->isCube && !src->isGladosCore && src->targetname[0]) {
+            // Prevent a cube dropper from ever stacking duplicate live cubes on fizzle/double-trigger!
+            Vec3 spawnPos = useMaker ? makerOrigin : src->origin;
+            for (int k = 0; k < g_entCount; k++) {
+                Entity* ex = &g_ents[k];
+                if (!ex->used || ex->isTemplate || !ex->isCube || ex->isGladosCore) continue;
+                if (ex->isClone && stricmp_p3(ex->targetname, src->targetname) == 0 &&
+                    v3_dist(ex->baseOrigin, spawnPos) < 24.0f) {
+                    return;
+                }
+            }
+        }
+        for (int s = 0; s < g_entCount; s++) {
                 if (!g_ents[s].used) { dstIdx = s; break; }
             }
             if (dstIdx < 0) {
@@ -1655,6 +1725,7 @@ void entity_spawn_from_map(void) {
         else if (strcmp(cls, "trigger_portal_catcher") == 0 || strcmp(cls, "prop_energy_ball") == 0) kind = ENT_ENERGY_CATCHER;
         else if (strcmp(cls, "npc_portal_turret_floor") == 0) kind = ENT_TURRET;
         else if (strcmp(cls, "npc_rocket_turret") == 0) kind = ENT_ROCKET_TURRET;
+        else if (strcmp(cls, "npc_security_camera") == 0) kind = ENT_SECURITY_CAMERA;
         else if (strcmp(cls, "env_portal_credits") == 0) kind = ENT_PORTAL_CREDITS;
         else if (strcmp(cls, "logic_choreographed_scene") == 0) kind = ENT_CHOREO_SCENE;
         else if (strcmp(cls, "env_texturetoggle") == 0) kind = ENT_TEXTURE_TOGGLE;
@@ -2021,7 +2092,9 @@ void entity_spawn_from_map(void) {
             if (kind == ENT_WEAPON_PORTALGUN) {
                 e->model = model_load("models/weapons/w_portalgun.mdl");
                 if (!e->model) e->model = model_load("models/weapons/v_portalgun.mdl");
+                e->enabled = true;
                 e->visible = true;
+                e->cluster = -1; // Never PVS-culled while sitting on the pedestal!
             } else if (kind == ENT_TURRET) {
                 e->model = model_load("models/props/turret_01.mdl");
                 if (!e->model) e->model = model_load("models/props_bts/bts_turret.mdl");
@@ -2049,6 +2122,14 @@ void entity_spawn_from_map(void) {
                 e->visible = (e->model != NULL);
                 e->halfExt = v3(20, 20, 32);
                 e->bboxCenter = v3(0, 0, 32);
+            } else if (kind == ENT_SECURITY_CAMERA) {
+                e->model = model_load("models/props/security_camera.mdl");
+                if (!e->model) e->model = model_load("models/props/security_camera_prop_reference.mdl");
+                e->enabled = true;
+                e->visible = (e->model != NULL);
+                e->cluster = -1;
+                e->halfExt = v3(12, 12, 12);
+                e->bboxCenter = v3(0, 0, 0);
             } else if (e->isGladosCore) {
                 e->model = model_load("models/props_bts/glados_ball_reference.mdl");
                 e->visible = true;
@@ -2192,6 +2273,11 @@ void entity_spawn_from_map(void) {
                 }
             }
         }
+    }
+
+    // Trigger Chell's relaxation-vault wake-up camera animation on New Game (Chamber 00)
+    if (strncmp(g_map.name, "testchmb_a_00", 13) == 0) {
+        g_wakeupTimer = 2.4f;
     }
 
     // Fire logic_auto OnMapSpawn / OnNewGame / OnMapTransition
@@ -2651,14 +2737,7 @@ static bool is_safe_checkpoint_pos(Vec3 pos) {
     return true;
 }
 
-static void player_respawn_at_checkpoint(const char* msg, bool playDissolve) {
-    if (g_player.heldEnt >= 0 && g_player.heldEnt < g_entCount) {
-        g_ents[g_player.heldEnt].held = false;
-        g_player.heldEnt = -1;
-    }
-    if (playDissolve) sound_play(SND_ENERGY_DISSOLVE, 0.95f);
-    sound_play(SND_FALL_PAIN, 0.90f);
-
+static void player_finish_respawn(void) {
     Vec3 standExt = v3(15.0f, 15.0f, 34.0f);
     Vec3 deathPos = g_player.pos;
     Vec3 dest = g_player.spawnPos;
@@ -2759,9 +2838,25 @@ static void player_respawn_at_checkpoint(const char* msg, bool playDissolve) {
     g_player.health = 100.0f;
     g_player.hurtTimer = 10.0f;
     g_player.hurtFlash = 0.0f;
+    g_player.dead = false;
+    g_player.deathTimer = 0.0f;
     s_safeGroundTimer = 0.0f;
     portal_fizzle_all();
-    if (msg && msg[0]) player_show_msg(msg, 2.5f);
+}
+
+static void player_respawn_at_checkpoint(const char* msg, bool playDissolve) {
+    if (g_player.dead) return;
+    if (g_player.heldEnt >= 0 && g_player.heldEnt < g_entCount) {
+        g_ents[g_player.heldEnt].held = false;
+        g_player.heldEnt = -1;
+    }
+    if (playDissolve) sound_play(SND_ENERGY_DISSOLVE, 0.95f);
+    sound_play(SND_FALL_PAIN, 0.90f);
+    g_player.dead = true;
+    g_player.deathTimer = 0.75f;
+    g_player.vel = v3(0, 0, 0);
+    g_player.hurtFlash = 1.0f;
+    snprintf(g_player.deathMsg, sizeof(g_player.deathMsg), "%s", (msg && msg[0]) ? msg : "");
 }
 
 static void tip_turret(Entity* e, Vec3 pushVel) {
@@ -2830,6 +2925,33 @@ void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, b
     if (g_player.gunRecoil > 0.0f) g_player.gunRecoil = fmaxf(0.0f, g_player.gunRecoil - dt * 5.0f);
     if (g_player.teleportCooldown > 0.0f) g_player.teleportCooldown -= dt;
     if (g_player.hurtFlash > 0.0f) g_player.hurtFlash = fmaxf(0.0f, g_player.hurtFlash - dt * 3.2f);
+    if (g_wakeupTimer > 0.0f) {
+        g_wakeupTimer -= dt;
+        if (g_wakeupTimer < 0.0f) g_wakeupTimer = 0.0f;
+        return; // Chell waking up on the relaxation vault bed
+    }
+    if (g_player.dead) {
+        if (g_player.deathTimer > 0.0f) {
+            g_player.deathTimer -= dt;
+            if (g_player.deathTimer < 0.0f) g_player.deathTimer = 0.0f;
+            return;
+        }
+        // Wait on the ground until the player presses an action input (Jump, Use, or Fire Portal)
+        bool actionInput = jumpPressed || usePressed || g_input.fireBlue || g_input.fireOrange ||
+                           g_input.btnJumpPressed || g_input.btnUsePressed;
+        if (actionInput) {
+            if (g_cfg.death_mode == 1) {
+                int latest = save_find_latest_slot();
+                if (latest >= 0) {
+                    g_player.dead = false;
+                    g_requestLoadSlot = latest;
+                    return;
+                }
+            }
+            player_finish_respawn();
+        }
+        return;
+    }
     g_player.hurtTimer += dt;
     if (g_player.hurtTimer >= 2.0f && g_player.health < 100.0f) {
         g_player.health = fminf(100.0f, g_player.health + dt * 24.0f);
@@ -3751,6 +3873,33 @@ void entity_update(float dt) {
             } else {
                 e->timer = 0.0f;
             }
+        } else if (e->kind == ENT_SECURITY_CAMERA && e->enabled && e->visible) {
+            // Smoothly track Chell with yaw & pitch
+            Vec3 toPl = v3_sub(player_eye_pos(), e->origin);
+            float dist = v3_len(toPl);
+            if (dist > 16.0f && dist < 1200.0f) {
+                float wantY = atan2f(toPl.y, toPl.x) * P3_RAD2DEG;
+                float wantP = -atan2f(toPl.z, sqrtf(toPl.x * toPl.x + toPl.y * toPl.y)) * P3_RAD2DEG;
+                float dy = wantY - e->angles.y;
+                while (dy > 180.0f) dy -= 360.0f;
+                while (dy < -180.0f) dy += 360.0f;
+                e->angles.y += dy * clampf(dt * 4.0f, 0.0f, 1.0f);
+                e->angles.x += (clampf(wantP, -45.0f, 55.0f) - e->angles.x) * clampf(dt * 4.0f, 0.0f, 1.0f);
+            }
+            // Detach camera into a falling physics prop if a portal is placed under/behind it!
+            for (int p = 0; p < 2; p++) {
+                if (g_portals[p].active && v3_dist(g_portals[p].center, e->origin) < 46.0f) {
+                    e->kind = ENT_PROP_PHYSICS;
+                    e->solid = true;
+                    e->sleeping = false;
+                    e->onGround = false;
+                    e->vel = v3_mul(g_portals[p].normal, 95.0f);
+                    sound_play(SND_ENERGY_BOUNCE, 0.8f);
+                    entity_fire_output(e, "OnDetached");
+                    rebuild_fast_indices();
+                    break;
+                }
+            }
         } else if (e->kind == ENT_WEAPON_PORTALGUN && e->visible) {
             // Keep weapon_portalgun aligned with its pedestal/Hammer angles (never spin independently, which broke Ch 02 & Ch 11 ratchet aiming!)
             if (v3_dist(g_player.pos, e->origin) < 58.0f) {
@@ -3993,34 +4142,90 @@ void entity_update(float dt) {
             }
         } else if (e->kind == ENT_TRIGGER_CLEANSER && e->enabled) {
             Vec3 c = brush_center(e);
+            bool dissolvedAny = false;
+            bool fizzHasDissolveOut = false;
+            for (int oi = 0; oi < e->numOutputs; oi++) {
+                if (stricmp_p3(g_outPool[e->firstOutput + oi].event, "OnDissolveBox") == 0) {
+                    fizzHasDissolveOut = true;
+                    break;
+                }
+            }
             if (aabb_overlap(g_player.pos, pExt, c, e->halfExt)) {
                 portal_fizzle_all();
                 if (g_player.heldEnt >= 0) {
                     Entity* he = &g_ents[g_player.heldEnt];
+                    int hIdx = g_player.heldEnt;
                     he->held = false;
-                    he->origin = he->baseOrigin;
-                    he->vel = v3(0, 0, 0);
                     g_player.heldEnt = -1;
                     sound_play(SND_ENERGY_DISSOLVE, 0.75f);
-                    entity_fire_output_ex(e, "OnDissolveBox", NULL, (int)(he - g_ents));
-                    entity_fire_output(he, "OnOutOfWorld");
+                    entity_fire_output_ex(e, "OnDissolveBox", NULL, hIdx);
+                    entity_fire_output_ex(he, "OnOutOfWorld", NULL, hIdx);
+                    bool cubeHasRespawn = false;
+                    for (int oi = 0; oi < he->numOutputs; oi++) {
+                        if (stricmp_p3(g_outPool[he->firstOutput + oi].event, "OnOutOfWorld") == 0) {
+                            cubeHasRespawn = true;
+                            break;
+                        }
+                    }
+                    if (!he->isGladosCore && (he->isClone || fizzHasDissolveOut || cubeHasRespawn)) {
+                        he->used = false;
+                        he->visible = false;
+                        he->solid = false;
+                        he->enabled = false;
+                    } else {
+                        he->origin = he->baseOrigin;
+                        he->vel = v3(0, 0, 0);
+                        he->sleeping = false;
+                        he->sleepTimer = 0.0f;
+                        he->onGround = false;
+                    }
+                    dissolvedAny = true;
                 }
             }
+            Vec3 fizzExt = v3(fmaxf(e->halfExt.x, 6.0f), fmaxf(e->halfExt.y, 6.0f), fmaxf(e->halfExt.z, 6.0f));
             for (int pi = 0; pi < s_physEntCount; pi++) {
                 int k = s_physEntIdx[pi];
                 Entity* p = &g_ents[k];
-                if (!p->used || p->isTemplate || p->held || !p->isCube) continue;
-                if (aabb_overlap(v3_add(p->origin, p->bboxCenter), p->halfExt, c, e->halfExt)) {
+                if (!p->used || p->isTemplate || p->isGladosCore) continue;
+                if (p->kind != ENT_PROP_PHYSICS && p->kind != ENT_TURRET) continue;
+                Vec3 pCtr = v3_add(p->origin, p->bboxCenter);
+                bool hitFizz = aabb_overlap(pCtr, p->halfExt, c, fizzExt);
+                // If Chell is holding this prop and pokes it into/across the fizzler, dissolve it immediately!
+                if (!hitFizz && p->held) {
+                    Vec3 mid = v3_mul(v3_add(player_eye_pos(), pCtr), 0.5f);
+                    if (aabb_overlap(mid, p->halfExt, c, fizzExt)) hitFizz = true;
+                }
+                if (hitFizz) {
+                    if (p->held) {
+                        p->held = false;
+                        if (g_player.heldEnt == k) g_player.heldEnt = -1;
+                    }
                     sound_play(SND_ENERGY_DISSOLVE, 0.75f);
                     entity_fire_output_ex(e, "OnDissolveBox", NULL, k);
                     entity_fire_output_ex(p, "OnOutOfWorld", NULL, k);
-                    p->origin = p->baseOrigin;
-                    p->vel = v3(0, 0, 0);
-                    p->sleeping = false;
-                    p->sleepTimer = 0.0f;
-                    p->onGround = false;
+                    bool cubeHasRespawn = false;
+                    for (int oi = 0; oi < p->numOutputs; oi++) {
+                        if (stricmp_p3(g_outPool[p->firstOutput + oi].event, "OnOutOfWorld") == 0) {
+                            cubeHasRespawn = true;
+                            break;
+                        }
+                    }
+                    if (!p->isGladosCore && (!p->isCube || p->isClone || p->kind == ENT_TURRET || fizzHasDissolveOut || cubeHasRespawn)) {
+                        p->used = false;
+                        p->visible = false;
+                        p->solid = false;
+                        p->enabled = false;
+                    } else {
+                        p->origin = p->baseOrigin;
+                        p->vel = v3(0, 0, 0);
+                        p->sleeping = false;
+                        p->sleepTimer = 0.0f;
+                        p->onGround = false;
+                    }
+                    dissolvedAny = true;
                 }
             }
+            if (dissolvedAny) rebuild_fast_indices();
         } else if (e->kind == ENT_TRIGGER_CHANGELEVEL && e->enabled && e->nextMap[0]) {
             if ((e->spawnflags & 2) == 0 && aabb_overlap(g_player.pos, pExt, brush_center(e), e->halfExt)) {
                 // Only transition FORWARD in the campaign — ignore backtrack triggers near spawn
@@ -4118,8 +4323,8 @@ void entity_update(float dt) {
             sound_play(SND_FALL_PAIN, 0.55f);
             g_player.poisonHurtTick = 0.85f;
         }
-        if (g_player.poisonTimer >= 4.0f) {
-            player_respawn_at_checkpoint("TEST SUBJECT RELOCATED", false);
+        if (g_player.poisonTimer >= 3.0f) {
+            player_respawn_at_checkpoint("", false);
         }
     } else {
         g_player.inPoison = false;
@@ -4352,6 +4557,59 @@ void entity_update(float dt) {
             }
             sound_play(SND_ENERGY_DISSOLVE, 0.75f);
             rk->active = false;
+        }
+    }
+
+    // Pairwise Prop-to-Prop Collision (allows stacking cubes on cubes & knocking turrets over with cubes!)
+    for (int ia = 0; ia < s_physEntCount; ia++) {
+        Entity* a = &g_ents[s_physEntIdx[ia]];
+        if (!a->used || a->isTemplate || !a->visible || a->held || a->motionDisabled) continue;
+        Vec3 ca = v3_add(a->origin, a->bboxCenter);
+        for (int ib = ia + 1; ib < s_physEntCount; ib++) {
+            Entity* b = &g_ents[s_physEntIdx[ib]];
+            if (!b->used || b->isTemplate || !b->visible || b->held || b->motionDisabled) continue;
+            Vec3 cb = v3_add(b->origin, b->bboxCenter);
+            float ox = (a->halfExt.x + b->halfExt.x) - fabsf(ca.x - cb.x);
+            if (ox <= 0.0f) continue;
+            float oy = (a->halfExt.y + b->halfExt.y) - fabsf(ca.y - cb.y);
+            if (oy <= 0.0f) continue;
+            float oz = (a->halfExt.z + b->halfExt.z) - fabsf(ca.z - cb.z);
+            if (oz <= 0.0f) continue;
+
+            // Wake both props on impact
+            a->sleeping = false; a->sleepTimer = 0.0f;
+            b->sleeping = false; b->sleepTimer = 0.0f;
+
+            // Fast-moving cube/prop knocking over a standing turret!
+            if (a->kind == ENT_TURRET && !a->tipped && v3_len(b->vel) > 85.0f) {
+                tip_turret(a, v3(b->vel.x * 0.5f, b->vel.y * 0.5f, 80.0f));
+            } else if (b->kind == ENT_TURRET && !b->tipped && v3_len(a->vel) > 85.0f) {
+                tip_turret(b, v3(a->vel.x * 0.5f, a->vel.y * 0.5f, 80.0f));
+            }
+
+            // Separate along minimum penetration axis
+            if (oz <= ox && oz <= oy) {
+                if (ca.z >= cb.z) {
+                    a->origin.z += oz;
+                    if (a->vel.z < 0.0f) a->vel.z = 0.0f;
+                    a->onGround = true;
+                } else {
+                    b->origin.z += oz;
+                    if (b->vel.z < 0.0f) b->vel.z = 0.0f;
+                    b->onGround = true;
+                }
+            } else if (ox <= oy) {
+                float sx = (ca.x >= cb.x) ? 0.5f * ox : -0.5f * ox;
+                a->origin.x += sx; b->origin.x -= sx;
+                float vx = (a->vel.x + b->vel.x) * 0.5f;
+                a->vel.x = vx; b->vel.x = vx;
+            } else {
+                float sy = (ca.y >= cb.y) ? 0.5f * oy : -0.5f * oy;
+                a->origin.y += sy; b->origin.y -= sy;
+                float vy = (a->vel.y + b->vel.y) * 0.5f;
+                a->vel.y = vy; b->vel.y = vy;
+            }
+            ca = v3_add(a->origin, a->bboxCenter);
         }
     }
 

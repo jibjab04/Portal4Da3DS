@@ -39,6 +39,8 @@ void sound_set_elevator_moving(bool moving, float volume);
 // Streaming background music (.p3b) on NDSP channel 7
 void sound_play_music(const char* trackName);
 bool sound_play_music_oneshot(const char* trackName);
+float sound_play_intro_full(void);
+void sound_stop_intro_full(void);
 void sound_stop_music(void);
 void sound_update_music(void);
 void sound_set_music_mix(float leftVol, float rightVol);
@@ -53,3 +55,4 @@ void sound_stop_voice(void);
 void sound_update_voice(void);
 bool sound_voice_active(void);
 float sound_voice_remaining_sec(void);
+const char* sound_current_subtitle(void);

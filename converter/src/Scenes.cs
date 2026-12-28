@@ -198,10 +198,33 @@ namespace Portal3DS
             return res;
         }
 
+        static Dictionary<string, string> LoadCaptions(GameFileSystem fs)
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            byte[] data = fs.Read("resource/closecaption_english.txt");
+            if (data == null || data.Length < 4) return dict;
+            string text;
+            if (data[0] == 0xFF && data[1] == 0xFE) text = Encoding.Unicode.GetString(data, 2, data.Length - 2);
+            else if (data[0] == 0xFE && data[1] == 0xFF) text = Encoding.BigEndianUnicode.GetString(data, 2, data.Length - 2);
+            else text = Encoding.UTF8.GetString(data);
+            var rx = new System.Text.RegularExpressions.Regex("\"([^\"]+)\"\\s+\"((?:[^\"\\\\]|\\\\.)*)\"");
+            var tagRx = new System.Text.RegularExpressions.Regex("<[^>]+>");
+            foreach (System.Text.RegularExpressions.Match m in rx.Matches(text))
+            {
+                string k = m.Groups[1].Value;
+                string v = tagRx.Replace(m.Groups[2].Value, "").Replace("\\n", " ").Replace("\\\"", "\"").Replace("|", " ").Replace("\r", "").Replace("\n", " ").Trim();
+                while (v.Contains("  ")) v = v.Replace("  ", " ");
+                if (v.Length > 0 && !dict.ContainsKey(k)) dict[k] = v;
+            }
+            return dict;
+        }
+
         public int ExportScenes(IEnumerable<string> sceneFiles)
         {
             if (si == null) return 0;
             const int RATE = 22050;
+            var captions = LoadCaptions(fs);
+            var subSb = new StringBuilder();
             int exported = 0;
             var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -293,8 +316,69 @@ namespace Portal3DS
                         if (k + 1 < clips.Count && gaps[k] > 0) bw.Write(new byte[gaps[k] * 2]);
                     }
                 }
+                // Export timed English closed captions for each speech clip in exact sync with the audio!
+                int curSample = 0;
+                for (int k = 0; k < clips.Count; k++)
+                {
+                    int clipLen = clips[k].Length;
+                    string cap;
+                    if (captions.TryGetValue(clipNames[k], out cap) && !string.IsNullOrEmpty(cap))
+                    {
+                        // Strip Valve markup like [louder] / [/louder] / <...>
+                        string clean = System.Text.RegularExpressions.Regex.Replace(cap, @"\[[^\]]*\]|<[^>]*>", " ");
+                        clean = System.Text.RegularExpressions.Regex.Replace(clean, @"\s+", " ").Trim();
+                        if (clean.Length > 0)
+                        {
+                            int startMs = (int)((long)curSample * 1000 / RATE);
+                            int endMs = (int)((long)(curSample + clipLen) * 1000 / RATE);
+                            int durMs = Math.Max(600, endMs - startMs);
+                            // Split long captions into ~135-char readable chunks proportioned by character length
+                            if (clean.Length <= 145)
+                            {
+                                subSb.AppendLine(baseName + "|" + startMs + "|" + endMs + "|" + clean);
+                            }
+                            else
+                            {
+                                var chunks = new List<string>();
+                                int pos = 0;
+                                while (pos < clean.Length)
+                                {
+                                    int rem = clean.Length - pos;
+                                    if (rem <= 145) { chunks.Add(clean.Substring(pos).Trim()); break; }
+                                    int brk = pos + 135;
+                                    int sentBrk = clean.LastIndexOfAny(new char[] { '.', '!', '?' }, brk, Math.Min(70, brk - pos));
+                                    if (sentBrk > pos + 45) brk = sentBrk + 1;
+                                    else
+                                    {
+                                        int sp = clean.LastIndexOf(' ', brk, Math.Min(45, brk - pos));
+                                        if (sp > pos + 40) brk = sp;
+                                    }
+                                    chunks.Add(clean.Substring(pos, brk - pos).Trim());
+                                    pos = brk;
+                                    while (pos < clean.Length && clean[pos] == ' ') pos++;
+                                }
+                                int totalChars = 0;
+                                foreach (var ch in chunks) totalChars += Math.Max(1, ch.Length);
+                                int accMs = startMs;
+                                for (int ci = 0; ci < chunks.Count; ci++)
+                                {
+                                    int cDur = (ci == chunks.Count - 1) ? Math.Max(500, endMs - accMs) : (int)((long)durMs * Math.Max(1, chunks[ci].Length) / totalChars);
+                                    int cEnd = accMs + cDur;
+                                    subSb.AppendLine(baseName + "|" + accMs + "|" + cEnd + "|" + chunks[ci]);
+                                    accMs = cEnd;
+                                }
+                            }
+                        }
+                    }
+                    curSample += clipLen;
+                    if (k + 1 < clips.Count && gaps[k] > 0) curSample += gaps[k];
+                }
                 done.Add(baseName);
                 exported++;
+            }
+            if (subSb.Length > 0)
+            {
+                File.WriteAllText(Path.Combine(outRoot, "subtitles.txt"), subSb.ToString(), Encoding.ASCII);
             }
             return exported;
         }

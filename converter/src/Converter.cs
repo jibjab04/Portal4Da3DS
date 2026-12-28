@@ -136,7 +136,8 @@ namespace Portal3DS
                 var models = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
                     "models/weapons/w_portalgun.mdl", "models/weapons/v_portalgun.mdl", "models/props/metal_box.mdl",
                     "models/props/button_base_reference.mdl", "models/props/button_top_reference.mdl",
-                    "models/props/round_elevator_body.mdl", "models/props/combine_ball_launcher.mdl", "models/props/combine_ball_catcher.mdl"
+                    "models/props/round_elevator_body.mdl", "models/props/combine_ball_launcher.mdl", "models/props/combine_ball_catcher.mdl",
+                    "models/player/chell.mdl", "models/props/security_camera.mdl"
                 };
 
                 var maps = new List<string[]>();
@@ -241,7 +242,9 @@ namespace Portal3DS
                         "show_minimap=0\n" +
                         "auto_dual_portal=0\n" +
                         "stereo_depth=1.00\n" +
-                        "target_fps=60\n");
+                        "target_fps=60\n" +
+                        "subtitles=1\n" +
+                        "death_mode=1\n");
             }
             finally { gfs.Close(); }
             progress(1, 1);

@@ -195,12 +195,12 @@ int main(int argc, char** argv) {
     ui_load_maplist();
     save_init();
 
-    // Play the real Valve boot intro video (valve_intro.p3v) & audio (valve_intro.p3b) on launch!
+    // Play the real Valve boot intro video (valve_intro.p3v) & full-buffer audio (valve_intro.p3b) on launch!
     {
+        gspWaitForVBlank();
         float vidDur = ui_valve_intro_open();
-        bool hasIntroAudio = sound_play_music_oneshot("valve_intro");
-        if (hasIntroAudio) sound_set_music_mix(0.85f, 0.85f);
-        float introDur = (vidDur > 0.1f) ? vidDur : (hasIntroAudio ? sound_music_duration_sec() : 0.0f);
+        float audDur = sound_play_intro_full();
+        float introDur = (vidDur > 0.1f) ? vidDur : audDur;
         if (introDur > 0.1f) {
             float elapsed = 0.0f;
             u64 tPrev = svcGetSystemTick();
@@ -210,14 +210,13 @@ int main(int argc, char** argv) {
                 tPrev = tNow;
                 if (dt > 0.1f) dt = 0.033f;
                 elapsed += dt;
-                sound_update_music();
                 hidScanInput();
                 u32 kd = hidKeysDown();
                 if (elapsed > 0.35f && (kd & (KEY_A | KEY_B | KEY_START | KEY_SELECT | KEY_TOUCH))) break;
                 ui_draw_valve_intro(topLeft, topRight, bottom, elapsed, introDur);
             }
         }
-        sound_stop_music();
+        sound_stop_intro_full();
         ui_valve_intro_close();
     }
 
@@ -309,23 +308,25 @@ int main(int argc, char** argv) {
                 player_show_msg("VIEW RESET", 1.2f);
             }
 
-            g_player.yaw   += g_input.lookYaw;
-            g_player.pitch = clampf(g_player.pitch + g_input.lookPitch, -88.0f, 88.0f);
+            if (!g_player.dead && g_wakeupTimer <= 0.0f) {
+                g_player.yaw   += g_input.lookYaw;
+                g_player.pitch = clampf(g_player.pitch + g_input.lookPitch, -88.0f, 88.0f);
 
-            if (g_input.fireBlue && g_player.hasPortalGun && g_player.canBlue) {
-                Vec3 fwd;
-                angles_to_basis(g_player.pitch, g_player.yaw, 0.0f, &fwd, NULL, NULL);
-                portal_fire(0, player_eye_pos(), fwd, g_player.yaw);
-                g_player.gunRecoil = 1.0f;
-            }
-            if (g_input.fireOrange && g_player.hasPortalGun && g_player.canOrange) {
-                Vec3 fwd;
-                angles_to_basis(g_player.pitch, g_player.yaw, 0.0f, &fwd, NULL, NULL);
-                portal_fire(1, player_eye_pos(), fwd, g_player.yaw);
-                g_player.gunRecoil = 1.0f;
-            }
-            if (g_input.resetPortals && !g_portalTimerActive) {
-                portal_fizzle_all();
+                if (g_input.fireBlue && g_player.hasPortalGun && g_player.canBlue) {
+                    Vec3 fwd;
+                    angles_to_basis(g_player.pitch, g_player.yaw, 0.0f, &fwd, NULL, NULL);
+                    portal_fire(0, player_eye_pos(), fwd, g_player.yaw);
+                    g_player.gunRecoil = 1.0f;
+                }
+                if (g_input.fireOrange && g_player.hasPortalGun && g_player.canOrange) {
+                    Vec3 fwd;
+                    angles_to_basis(g_player.pitch, g_player.yaw, 0.0f, &fwd, NULL, NULL);
+                    portal_fire(1, player_eye_pos(), fwd, g_player.yaw);
+                    g_player.gunRecoil = 1.0f;
+                }
+                if (g_input.resetPortals && !g_portalTimerActive) {
+                    portal_fizzle_all();
+                }
             }
 
             int substeps = (simDt > 0.020f) ? ((simDt > 0.040f) ? 3 : 2) : 1;

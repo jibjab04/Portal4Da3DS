@@ -204,7 +204,7 @@ namespace Portal3DS
                 string bik = Path.Combine(portalDir, "hl2", "media", "valve.bik");
                 if (!File.Exists(bik)) return false;
                 string ff = FindFfmpeg(appDir);
-                bool ok = Run(ff, string.Format("-y -v error -i \"{0}\" -vn -t 2.60 -ac 2 -ar 22050 -c:a pcm_s16le -map_metadata -1 -fflags +bitexact -flags:a +bitexact \"{1}\"", bik, outWav));
+                bool ok = Run(ff, string.Format("-y -v error -i \"{0}\" -vn -t 2.60 -af \"volume=2.2\" -ac 2 -ar 22050 -c:a pcm_s16le -map_metadata -1 -fflags +bitexact -flags:a +bitexact \"{1}\"", bik, outWav));
                 if (ok && File.Exists(outWav)) { log("Extracted banner audio from Portal valve.bik"); return true; }
                 return false;
             }

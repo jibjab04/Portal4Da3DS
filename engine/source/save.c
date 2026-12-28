@@ -287,20 +287,15 @@ bool save_write_slot(int slot) {
     // Ensure current map is unlocked persistently
     save_unlock_map(g_map.name);
 
-    // Find chamber label for current map
-    const char* chamberLbl = "00";
-    for (int i = 0; i < g_mapCount; i++) {
-        if (strcmp(g_mapList[i].name, g_map.name) == 0) {
-            chamberLbl = g_mapList[i].chamber;
-            break;
-        }
-    }
+    // Use live chamberLabel (preserves 2nd chamber label in 2-chamber maps like testchmb_a_00..07!)
+    const char* chamberLbl = g_map.chamberLabel[0] ? g_map.chamberLabel : "00";
 
     StrBuf sb = {0};
     sb_appendf(&sb, "P3SAVE_TEXT_V1\n");
     sb_appendf(&sb, "[HEADER]\n");
     sb_appendf(&sb, "format_version=%d\n", SAVE_FORMAT_VER);
     sb_appendf(&sb, "engine_build=%d\n", SAVE_ENGINE_BUILD);
+    sb_appendf(&sb, "has_io_sec=1\n");
     sb_appendf(&sb, "slot=%d\n", slot);
     sb_appendf(&sb, "seq=%u\n", (unsigned)s_globalSeq);
     sb_appendf(&sb, "map=%s\n", g_map.name);
@@ -346,9 +341,8 @@ bool save_write_slot(int slot) {
     for (int i = 0; i < g_entCount; i++) {
         const Entity* e = &g_ents[i];
         if (!e->used || e->isTemplate) continue;
-        // Skip purely static decorative props to keep saves compact and fast
-        if (e->kind == ENT_PROP_STATIC || e->kind == ENT_PATH_TRACK ||
-            e->kind == ENT_LOGIC_AUTO || e->kind == ENT_AMBIENT_GENERIC) continue;
+        // Skip purely static decorative props to keep saves compact and fast (KEEP ENT_PATH_TRACK for useAltPath/pathDisabled!)
+        if (e->kind == ENT_PROP_STATIC || e->kind == ENT_LOGIC_AUTO || e->kind == ENT_AMBIENT_GENERIC) continue;
 
         uint32_t firedMask = 0;
         for (int o = 0; o < e->numOutputs && o < 32; o++) {
@@ -372,11 +366,89 @@ bool save_write_slot(int slot) {
             sb_appendf(&sb, "tprog=%.4f\n", e->targetProg);
             if (e->target[0]) sb_appendf(&sb, "tgt=%s\n", e->target);
         }
+        if (e->kind == ENT_FUNC_TRACKTRAIN || e->kind == ENT_FUNC_ROTATING) {
+            sb_appendf(&sb, "spd=%.2f\n", e->speed);
+            if (e->isRotating) sb_appendf(&sb, "rot=1\n");
+        }
+        if (e->kind == ENT_PATH_TRACK) {
+            if (e->useAltPath) sb_appendf(&sb, "alt=1\n");
+            if (e->pathDisabled) sb_appendf(&sb, "pdis=1\n");
+        }
         if (e->kind == ENT_MATH_COUNTER || e->kind == ENT_LOGIC_BRANCH || e->kind == ENT_LOGIC_COMPARE || e->kind == ENT_LOGIC_CASE) {
             sb_appendf(&sb, "val=%d\n", e->counterVal);
         }
+        if (e->kind == ENT_LOGIC_TIMER || e->kind == ENT_ENERGY_LAUNCHER || e->kind == ENT_FUNC_BUTTON ||
+            e->kind == ENT_ROCKET_TURRET || e->kind == ENT_CHOREO_SCENE) {
+            sb_appendf(&sb, "tmr=%.3f\n", e->timer);
+        }
+        if (e->kind == ENT_PORTAL_DETECTOR && e->portalDetMask != 0) sb_appendf(&sb, "pmask=%u\n", (unsigned)e->portalDetMask);
+        if (e->parentIdx >= 0 && e->parentIdx < g_entCount && g_ents[e->parentIdx].used) {
+            sb_appendf(&sb, "par=%08X\n", (unsigned)g_ents[e->parentIdx].saveKey);
+        } else if (e->parentName[0]) {
+            sb_appendf(&sb, "par=0\n"); // explicitly detached via ClearParent!
+        }
+        if (e->motionDisabled) sb_appendf(&sb, "mot=1\n");
+        if (e->tipped) sb_appendf(&sb, "tip=1\n");
+        if (e->scenePlaying) sb_appendf(&sb, "scn=1\n");
         if (e->skin != 0) sb_appendf(&sb, "skin=%d\n", e->skin);
+        if (e->locked) sb_appendf(&sb, "lock=1\n");
+        if (e->touching) sb_appendf(&sb, "tch=1\n");
         if (firedMask != 0) sb_appendf(&sb, "fired=%08X\n", (unsigned)firedMask);
+    }
+
+    // Save dynamic AddOutput hooks (e.g. Ch 12 oscillating lift & runtime script hooks)
+    int dCount = entity_dynout_count();
+    for (int i = 0; i < dCount; i++) {
+        uint32_t eKey = 0;
+        EntOutput eo;
+        if (!entity_dynout_get(i, &eKey, &eo)) continue;
+        sb_appendf(&sb, "\n[DYNOUT]\n");
+        sb_appendf(&sb, "ek=%08X\n", (unsigned)eKey);
+        sb_appendf(&sb, "ev=%s\n", eo.event);
+        sb_appendf(&sb, "tgt=%s\n", eo.target);
+        sb_appendf(&sb, "inp=%s\n", eo.input);
+        if (eo.param[0]) sb_appendf(&sb, "prm=%s\n", eo.param);
+        sb_appendf(&sb, "dl=%.3f\n", eo.delay);
+        if (eo.once) sb_appendf(&sb, "once=1\n");
+        if (eo.fired) sb_appendf(&sb, "fired=1\n");
+    }
+
+    // Save pending I/O script events (fixes Chamber 8 orange portal/pellet gun & all delayed map scripts on reload!)
+    int ioMax = entity_io_max();
+    for (int i = 0; i < ioMax; i++) {
+        char tgt[64], inp[48], prm[64];
+        float tm = 0.0f;
+        uint32_t sKey = 0, aKey = 0;
+        if (!entity_io_get(i, tgt, sizeof(tgt), inp, sizeof(inp), prm, sizeof(prm), &tm, &sKey, &aKey)) continue;
+        sb_appendf(&sb, "\n[IO]\n");
+        sb_appendf(&sb, "tgt=%s\n", tgt);
+        sb_appendf(&sb, "inp=%s\n", inp);
+        if (prm[0]) sb_appendf(&sb, "prm=%s\n", prm);
+        sb_appendf(&sb, "tm=%.3f\n", tm > 0.0f ? tm : 0.0f);
+        if (sKey) sb_appendf(&sb, "sk=%08X\n", (unsigned)sKey);
+        if (aKey) sb_appendf(&sb, "ak=%08X\n", (unsigned)aKey);
+    }
+
+    // Save active energy pellets & rockets in flight
+    for (int i = 0; i < MAX_ENERGYBALLS; i++) {
+        if (!g_balls[i].active) continue;
+        uint32_t lKey = (g_balls[i].launcherEnt >= 0 && g_balls[i].launcherEnt < g_entCount && g_ents[g_balls[i].launcherEnt].used)
+            ? g_ents[g_balls[i].launcherEnt].saveKey : 0;
+        sb_appendf(&sb, "\n[BALL]\n");
+        sb_appendf(&sb, "pos=%.2f %.2f %.2f\n", g_balls[i].pos.x, g_balls[i].pos.y, g_balls[i].pos.z);
+        sb_appendf(&sb, "vel=%.2f %.2f %.2f\n", g_balls[i].vel.x, g_balls[i].vel.y, g_balls[i].vel.z);
+        sb_appendf(&sb, "life=%.2f\n", g_balls[i].life);
+        if (lKey) sb_appendf(&sb, "lk=%08X\n", (unsigned)lKey);
+    }
+    for (int i = 0; i < MAX_ROCKETS; i++) {
+        if (!g_rockets[i].active) continue;
+        uint32_t tKey = (g_rockets[i].turretEnt >= 0 && g_rockets[i].turretEnt < g_entCount && g_ents[g_rockets[i].turretEnt].used)
+            ? g_ents[g_rockets[i].turretEnt].saveKey : 0;
+        sb_appendf(&sb, "\n[ROCKET]\n");
+        sb_appendf(&sb, "pos=%.2f %.2f %.2f\n", g_rockets[i].pos.x, g_rockets[i].pos.y, g_rockets[i].pos.z);
+        sb_appendf(&sb, "vel=%.2f %.2f %.2f\n", g_rockets[i].vel.x, g_rockets[i].vel.y, g_rockets[i].vel.z);
+        sb_appendf(&sb, "life=%.2f\n", g_rockets[i].life);
+        if (tKey) sb_appendf(&sb, "tk=%08X\n", (unsigned)tKey);
     }
 
     if (!sb.data) return false;
@@ -444,8 +516,24 @@ typedef struct {
     char tgt[48];
     bool hasVal; int val;
     bool hasSkin; int skin;
+    bool hasLock; bool lock;
+    bool hasTch; bool tch;
     bool hasFired; uint32_t fired;
+    bool hasSpd; float spd;
+    bool hasRot; bool rot;
+    bool hasAlt; bool alt;
+    bool hasPdis; bool pdis;
+    bool hasTmr; float tmr;
+    bool hasPmask; uint8_t pmask;
+    bool hasPar; uint32_t parKey;
+    bool hasMot; bool mot;
+    bool hasTip; bool tip;
+    bool hasScn; bool scn;
 } SavedEntRec;
+
+static bool s_seenEnt[MAX_ENTITIES];
+static bool s_hasSavedPar[MAX_ENTITIES];
+static uint32_t s_savedParKey[MAX_ENTITIES];
 
 static void apply_ent_record(const SavedEntRec* r) {
     if (!r->active || r->key == 0) return;
@@ -485,6 +573,8 @@ static void apply_ent_record(const SavedEntRec* r) {
         }
     }
     if (!e) return; // Unknown/removed entity from another version — safely ignored!
+    int eIdx = (int)(e - g_ents);
+    if (eIdx >= 0 && eIdx < MAX_ENTITIES) s_seenEnt[eIdx] = true;
 
     if (r->hasEn) e->enabled = r->en;
     if (r->hasVis) e->visible = r->vis;
@@ -525,6 +615,31 @@ static void apply_ent_record(const SavedEntRec* r) {
     if (r->tgt[0]) strncpy(e->target, r->tgt, sizeof(e->target) - 1);
     if (r->hasVal) e->counterVal = r->val;
     if (r->hasSkin) e->skin = r->skin;
+    if (r->hasLock) e->locked = r->lock;
+    if (r->hasTch) e->touching = r->tch;
+    if (r->hasSpd) e->speed = r->spd;
+    if (r->hasRot) e->isRotating = r->rot;
+    if (r->hasAlt) e->useAltPath = r->alt;
+    if (r->hasPdis) e->pathDisabled = r->pdis;
+    if (r->hasTmr) e->timer = r->tmr;
+    if (r->hasPmask) e->portalDetMask = r->pmask;
+    if (r->hasMot) e->motionDisabled = r->mot;
+    if (r->hasTip && r->tip) {
+        e->tipped = true;
+        e->turretSeesPl = false;
+        e->turretAlerted = false;
+        e->hasLaser = false;
+        e->halfExt = v3(16.0f, 16.0f, 14.0f);
+        e->bboxCenter = v3(0.0f, 0.0f, 14.0f);
+    }
+    if (r->hasScn && r->scn && e->kind == ENT_CHOREO_SCENE) {
+        e->scenePlaying = true;
+        e->sceneHasAudio = false; // will finish naturally and fire OnCompletion so mid-scene saves never stall!
+    }
+    if (r->hasPar && eIdx >= 0 && eIdx < MAX_ENTITIES) {
+        s_hasSavedPar[eIdx] = true;
+        s_savedParKey[eIdx] = r->parKey;
+    }
     if (r->hasFired) {
         for (int o = 0; o < e->numOutputs && o < 32; o++) {
             g_outPool[e->firstOutput + o].fired = ((r->fired & (1u << o)) != 0);
@@ -557,13 +672,14 @@ bool save_load_slot(int slot) {
     bool savedNeuroActive = false;
     float savedNeuroTimer = 0.0f;
     float savedNeuroMax = 360.0f;
+    bool headerHasIoSec = false;
 
     char* copy1 = (char*)malloc(len + 1);
     if (!copy1) { free(text); return false; }
     memcpy(copy1, text, len);
     copy1[len] = 0;
 
-    enum { SEC_NONE, SEC_HEADER, SEC_PLAYER, SEC_P0, SEC_P1, SEC_ENT } sec = SEC_NONE;
+    enum { SEC_NONE, SEC_HEADER, SEC_PLAYER, SEC_P0, SEC_P1, SEC_ENT, SEC_IO, SEC_BALL, SEC_ROCKET, SEC_DYNOUT } sec = SEC_NONE;
     char* p = copy1;
     while (*p) {
         char* nl = strchr(p, '\n');
@@ -584,6 +700,7 @@ bool save_load_slot(int slot) {
                 else if (strcmp(p, "neurotoxin_active") == 0) savedNeuroActive = atoi(eq + 1) != 0;
                 else if (strcmp(p, "neurotoxin_timer") == 0) savedNeuroTimer = strtof(eq + 1, NULL);
                 else if (strcmp(p, "neurotoxin_max") == 0) savedNeuroMax = strtof(eq + 1, NULL);
+                else if (strcmp(p, "has_io_sec") == 0) headerHasIoSec = atoi(eq + 1) != 0;
             }
         }
         if (!nl) break;
@@ -596,8 +713,17 @@ bool save_load_slot(int slot) {
         return false;
     }
     entity_spawn_from_map();
-    // Flush queued OnMapSpawn delayed I/O? Keep clean state by running 0-delay spawns first, then overriding!
-    entity_update(0.01f);
+    // If this save includes the full [IO] queue snapshot, clear spawn's OnMapSpawn queue and restore exact saved [IO].
+    // For legacy saves written at chamber start without [IO], keep OnMapSpawn so initial scripts still fire!
+    if (headerHasIoSec || savedPlayTime >= 3.0f) {
+        entity_clear_io_queue();
+    }
+    entity_dynout_clear();
+    g_wakeupTimer = 0.0f;
+    memset(s_seenEnt, 0, sizeof(s_seenEnt));
+    memset(s_hasSavedPar, 0, sizeof(s_hasSavedPar));
+    memset(s_savedParKey, 0, sizeof(s_savedParKey));
+    bool anySavedEnt = false;
 
     // Sync current chamber index in UI & music
     for (int i = 0; i < g_mapCount; i++) {
@@ -611,11 +737,23 @@ bool save_load_slot(int slot) {
     g_neurotoxinTimer = savedNeuroTimer;
     g_neurotoxinMaxTime = (savedNeuroMax > 1.0f) ? savedNeuroMax : 360.0f;
 
-    // Pass 2: Apply [PLAYER], [PORTAL0], [PORTAL1], and [ENT] records safely!
+    // Pass 2: Apply [PLAYER], [PORTAL0], [PORTAL1], [ENT], [IO], and [BALL] records safely!
     uint32_t heldKey = 0;
     bool loadedCp = false;
     SavedEntRec curEnt;
     memset(&curEnt, 0, sizeof(curEnt));
+    typedef struct { char tgt[64], inp[48], prm[64]; float tm; uint32_t sk, ak; bool active; } SavedIoRec;
+    typedef struct { Vec3 pos, vel; float life; uint32_t lk; bool active; } SavedBallRec;
+    typedef struct { uint32_t ek; EntOutput eo; bool active; } SavedDynOutRec;
+    SavedIoRec curIo;
+    memset(&curIo, 0, sizeof(curIo));
+    SavedBallRec curBall;
+    memset(&curBall, 0, sizeof(curBall));
+    SavedBallRec curRocket;
+    memset(&curRocket, 0, sizeof(curRocket));
+    SavedDynOutRec curDyn;
+    memset(&curDyn, 0, sizeof(curDyn));
+    bool hasSavedIo = false;
     Portal tmpP[2];
     memset(tmpP, 0, sizeof(tmpP));
 
@@ -626,12 +764,60 @@ bool save_load_slot(int slot) {
         if (nl) *nl = 0;
         trim_crlf(p);
         if (p[0] == '[') {
-            if (sec == SEC_ENT) { apply_ent_record(&curEnt); memset(&curEnt, 0, sizeof(curEnt)); }
+            if (sec == SEC_ENT) { apply_ent_record(&curEnt); anySavedEnt = true; memset(&curEnt, 0, sizeof(curEnt)); }
+            else if (sec == SEC_IO && curIo.active && curIo.tgt[0] && curIo.inp[0]) {
+                int sIdx = -1, aIdx = -1;
+                if (curIo.sk) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curIo.sk) { sIdx = i; break; }
+                if (curIo.ak) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curIo.ak) { aIdx = i; break; }
+                entity_queue_input_ex(curIo.tgt, curIo.inp, curIo.prm, curIo.tm, sIdx, aIdx);
+                hasSavedIo = true;
+                memset(&curIo, 0, sizeof(curIo));
+            } else if (sec == SEC_BALL && curBall.active) {
+                for (int b = 0; b < MAX_ENERGYBALLS; b++) {
+                    if (!g_balls[b].active) {
+                        int lIdx = -1;
+                        if (curBall.lk) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curBall.lk) { lIdx = i; break; }
+                        g_balls[b].active = true;
+                        g_balls[b].pos = curBall.pos;
+                        g_balls[b].vel = curBall.vel;
+                        g_balls[b].life = curBall.life > 0.5f ? curBall.life : 8.0f;
+                        g_balls[b].launcherEnt = lIdx;
+                        break;
+                    }
+                }
+                memset(&curBall, 0, sizeof(curBall));
+            } else if (sec == SEC_ROCKET && curRocket.active) {
+                for (int r = 0; r < MAX_ROCKETS; r++) {
+                    if (!g_rockets[r].active) {
+                        int tIdx = -1;
+                        if (curRocket.lk) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curRocket.lk) { tIdx = i; break; }
+                        g_rockets[r].active = true;
+                        g_rockets[r].pos = curRocket.pos;
+                        g_rockets[r].vel = curRocket.vel;
+                        g_rockets[r].life = curRocket.life > 0.5f ? curRocket.life : 6.0f;
+                        g_rockets[r].turretEnt = tIdx;
+                        break;
+                    }
+                }
+                memset(&curRocket, 0, sizeof(curRocket));
+            } else if (sec == SEC_DYNOUT && curDyn.active && curDyn.ek && curDyn.eo.event[0]) {
+                for (int i = 0; i < g_entCount; i++) {
+                    if (g_ents[i].used && g_ents[i].saveKey == curDyn.ek) {
+                        entity_dynout_add(i, &curDyn.eo);
+                        break;
+                    }
+                }
+                memset(&curDyn, 0, sizeof(curDyn));
+            }
             if (strcmp(p, "[HEADER]") == 0) sec = SEC_HEADER;
             else if (strcmp(p, "[PLAYER]") == 0) sec = SEC_PLAYER;
             else if (strcmp(p, "[PORTAL0]") == 0) sec = SEC_P0;
             else if (strcmp(p, "[PORTAL1]") == 0) sec = SEC_P1;
             else if (strcmp(p, "[ENT]") == 0) { sec = SEC_ENT; curEnt.active = true; }
+            else if (strcmp(p, "[IO]") == 0) { sec = SEC_IO; curIo.active = true; }
+            else if (strcmp(p, "[BALL]") == 0) { sec = SEC_BALL; curBall.active = true; }
+            else if (strcmp(p, "[ROCKET]") == 0) { sec = SEC_ROCKET; curRocket.active = true; }
+            else if (strcmp(p, "[DYNOUT]") == 0) { sec = SEC_DYNOUT; curDyn.active = true; }
             else sec = SEC_NONE; // Unknown future section — safely ignored!
         } else {
             char* eq = strchr(p, '=');
@@ -674,16 +860,128 @@ bool save_load_slot(int slot) {
                     else if (strcmp(k, "tgt") == 0) strncpy(curEnt.tgt, v, sizeof(curEnt.tgt) - 1);
                     else if (strcmp(k, "val") == 0) { curEnt.hasVal = true; curEnt.val = atoi(v); }
                     else if (strcmp(k, "skin") == 0) { curEnt.hasSkin = true; curEnt.skin = atoi(v); }
+                    else if (strcmp(k, "lock") == 0) { curEnt.hasLock = true; curEnt.lock = atoi(v) != 0; }
+                    else if (strcmp(k, "tch") == 0) { curEnt.hasTch = true; curEnt.tch = atoi(v) != 0; }
                     else if (strcmp(k, "fired") == 0) { curEnt.hasFired = true; curEnt.fired = (uint32_t)strtoul(v, NULL, 16); }
+                    else if (strcmp(k, "spd") == 0) { curEnt.hasSpd = true; curEnt.spd = strtof(v, NULL); }
+                    else if (strcmp(k, "rot") == 0) { curEnt.hasRot = true; curEnt.rot = atoi(v) != 0; }
+                    else if (strcmp(k, "alt") == 0) { curEnt.hasAlt = true; curEnt.alt = atoi(v) != 0; }
+                    else if (strcmp(k, "pdis") == 0) { curEnt.hasPdis = true; curEnt.pdis = atoi(v) != 0; }
+                    else if (strcmp(k, "tmr") == 0) { curEnt.hasTmr = true; curEnt.tmr = strtof(v, NULL); }
+                    else if (strcmp(k, "pmask") == 0) { curEnt.hasPmask = true; curEnt.pmask = (uint8_t)atoi(v); }
+                    else if (strcmp(k, "par") == 0) { curEnt.hasPar = true; curEnt.parKey = (uint32_t)strtoul(v, NULL, 16); }
+                    else if (strcmp(k, "mot") == 0) { curEnt.hasMot = true; curEnt.mot = atoi(v) != 0; }
+                    else if (strcmp(k, "tip") == 0) { curEnt.hasTip = true; curEnt.tip = atoi(v) != 0; }
+                    else if (strcmp(k, "scn") == 0) { curEnt.hasScn = true; curEnt.scn = atoi(v) != 0; }
+                } else if (sec == SEC_IO) {
+                    if (strcmp(k, "tgt") == 0) strncpy(curIo.tgt, v, sizeof(curIo.tgt) - 1);
+                    else if (strcmp(k, "inp") == 0) strncpy(curIo.inp, v, sizeof(curIo.inp) - 1);
+                    else if (strcmp(k, "prm") == 0) strncpy(curIo.prm, v, sizeof(curIo.prm) - 1);
+                    else if (strcmp(k, "tm") == 0) curIo.tm = strtof(v, NULL);
+                    else if (strcmp(k, "sk") == 0) curIo.sk = (uint32_t)strtoul(v, NULL, 16);
+                    else if (strcmp(k, "ak") == 0) curIo.ak = (uint32_t)strtoul(v, NULL, 16);
+                } else if (sec == SEC_BALL) {
+                    if (strcmp(k, "pos") == 0) sscanf(v, "%f %f %f", &curBall.pos.x, &curBall.pos.y, &curBall.pos.z);
+                    else if (strcmp(k, "vel") == 0) sscanf(v, "%f %f %f", &curBall.vel.x, &curBall.vel.y, &curBall.vel.z);
+                    else if (strcmp(k, "life") == 0) curBall.life = strtof(v, NULL);
+                    else if (strcmp(k, "lk") == 0) curBall.lk = (uint32_t)strtoul(v, NULL, 16);
+                } else if (sec == SEC_ROCKET) {
+                    if (strcmp(k, "pos") == 0) sscanf(v, "%f %f %f", &curRocket.pos.x, &curRocket.pos.y, &curRocket.pos.z);
+                    else if (strcmp(k, "vel") == 0) sscanf(v, "%f %f %f", &curRocket.vel.x, &curRocket.vel.y, &curRocket.vel.z);
+                    else if (strcmp(k, "life") == 0) curRocket.life = strtof(v, NULL);
+                    else if (strcmp(k, "tk") == 0) curRocket.lk = (uint32_t)strtoul(v, NULL, 16);
+                } else if (sec == SEC_DYNOUT) {
+                    if (strcmp(k, "ek") == 0) curDyn.ek = (uint32_t)strtoul(v, NULL, 16);
+                    else if (strcmp(k, "ev") == 0) strncpy(curDyn.eo.event, v, sizeof(curDyn.eo.event) - 1);
+                    else if (strcmp(k, "tgt") == 0) strncpy(curDyn.eo.target, v, sizeof(curDyn.eo.target) - 1);
+                    else if (strcmp(k, "inp") == 0) strncpy(curDyn.eo.input, v, sizeof(curDyn.eo.input) - 1);
+                    else if (strcmp(k, "prm") == 0) strncpy(curDyn.eo.param, v, sizeof(curDyn.eo.param) - 1);
+                    else if (strcmp(k, "dl") == 0) curDyn.eo.delay = strtof(v, NULL);
+                    else if (strcmp(k, "once") == 0) curDyn.eo.once = atoi(v) != 0;
+                    else if (strcmp(k, "fired") == 0) curDyn.eo.fired = atoi(v) != 0;
                 }
             }
         }
         if (!nl) break;
         p = nl + 1;
     }
-    if (sec == SEC_ENT) apply_ent_record(&curEnt);
+    if (sec == SEC_ENT) { apply_ent_record(&curEnt); anySavedEnt = true; }
+    else if (sec == SEC_IO && curIo.active && curIo.tgt[0] && curIo.inp[0]) {
+        int sIdx = -1, aIdx = -1;
+        if (curIo.sk) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curIo.sk) { sIdx = i; break; }
+        if (curIo.ak) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curIo.ak) { aIdx = i; break; }
+        entity_queue_input_ex(curIo.tgt, curIo.inp, curIo.prm, curIo.tm, sIdx, aIdx);
+        hasSavedIo = true;
+    } else if (sec == SEC_BALL && curBall.active) {
+        for (int b = 0; b < MAX_ENERGYBALLS; b++) {
+            if (!g_balls[b].active) {
+                int lIdx = -1;
+                if (curBall.lk) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curBall.lk) { lIdx = i; break; }
+                g_balls[b].active = true;
+                g_balls[b].pos = curBall.pos;
+                g_balls[b].vel = curBall.vel;
+                g_balls[b].life = curBall.life > 0.5f ? curBall.life : 8.0f;
+                g_balls[b].launcherEnt = lIdx;
+                break;
+            }
+        }
+    } else if (sec == SEC_ROCKET && curRocket.active) {
+        for (int r = 0; r < MAX_ROCKETS; r++) {
+            if (!g_rockets[r].active) {
+                int tIdx = -1;
+                if (curRocket.lk) for (int i = 0; i < g_entCount; i++) if (g_ents[i].used && g_ents[i].saveKey == curRocket.lk) { tIdx = i; break; }
+                g_rockets[r].active = true;
+                g_rockets[r].pos = curRocket.pos;
+                g_rockets[r].vel = curRocket.vel;
+                g_rockets[r].life = curRocket.life > 0.5f ? curRocket.life : 6.0f;
+                g_rockets[r].turretEnt = tIdx;
+                break;
+            }
+        }
+    } else if (sec == SEC_DYNOUT && curDyn.active && curDyn.ek && curDyn.eo.event[0]) {
+        for (int i = 0; i < g_entCount; i++) {
+            if (g_ents[i].used && g_ents[i].saveKey == curDyn.ek) {
+                entity_dynout_add(i, &curDyn.eo);
+                break;
+            }
+        }
+    }
+    (void)hasSavedIo;
     free(text);
+    // Resolve dynamic SetParent / ClearParent links before syncing parent transforms!
+    for (int i = 0; i < g_entCount; i++) {
+        if (!s_hasSavedPar[i] || !g_ents[i].used) continue;
+        if (s_savedParKey[i] == 0) {
+            g_ents[i].parentIdx = -1;
+        } else {
+            int pIdx = -1;
+            for (int j = 0; j < g_entCount; j++) {
+                if (g_ents[j].used && g_ents[j].saveKey == s_savedParKey[i]) { pIdx = j; break; }
+            }
+            if (pIdx >= 0 && pIdx != i) g_ents[i].parentIdx = pIdx;
+        }
+    }
+    // Ensure enabled pellet launchers always have a clean respawn timer after loading a save
+    for (int i = 0; i < g_entCount; i++) {
+        if (g_ents[i].used && g_ents[i].kind == ENT_ENERGY_LAUNCHER && g_ents[i].enabled) {
+            if (g_ents[i].timer <= 0.0f || g_ents[i].timer > 3.0f) g_ents[i].timer = 0.6f;
+        }
+    }
+    // Remove any dynamic entity that was Killed/dissolved before the save was written!
+    if (anySavedEnt) {
+        for (int i = 0; i < g_entCount; i++) {
+            Entity* e = &g_ents[i];
+            if (!e->used || e->isTemplate || s_seenEnt[i]) continue;
+            if (e->kind == ENT_PROP_STATIC || e->kind == ENT_PATH_TRACK ||
+                e->kind == ENT_LOGIC_AUTO || e->kind == ENT_AMBIENT_GENERIC) continue;
+            e->used = false;
+            e->visible = false;
+            e->solid = false;
+            e->enabled = false;
+        }
+    }
     entity_sync_parents();
+    entity_rebuild_indices();
 
     // Recovery for saves made mid-GLaDOS boss fight in escape_02:
     // If autosave/manual save happened mid-dialogue (e.g. during scene_found_me or scene_destroyed_first_core),

@@ -55,11 +55,114 @@ static float s_elevVol = 0.0f;
 static FILE* s_voFile = NULL;
 static uint32_t s_voTotalSamples = 0;
 static uint32_t s_voSamplesRead = 0;
+static uint32_t s_voSamplesDone = 0;
 static uint32_t s_voRate = 22050;
 static int16_t* s_voBuf[2] = { NULL, NULL };
 static ndspWaveBuf s_voWbuf[2];
 static bool s_voActive = false;
 static bool s_voIs16Bit = true;
+static char s_voCurScene[48] = {0};
+
+#define MAX_SUBS 512
+typedef struct {
+    char key[40];
+    uint32_t startMs;
+    uint32_t endMs;
+    char text[180];
+} SubEntry;
+static SubEntry s_subs[MAX_SUBS];
+static int s_subCount = 0;
+static bool s_subsLoaded = false;
+
+static int sub_stricmp(const char* a, const char* b) {
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb) return (int)(unsigned char)ca - (int)(unsigned char)cb;
+        a++; b++;
+    }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+static void load_subtitles_table(void) {
+    if (s_subsLoaded && s_subCount > 0) return;
+    s_subsLoaded = true;
+    s_subCount = 0;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/subtitles.txt", P3_BASE_DIR);
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+    char line[512];
+    while (s_subCount < MAX_SUBS && fgets(line, sizeof(line), f)) {
+        char* p = line;
+        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
+        char* sep1 = strchr(p, '|');
+        if (!sep1) continue;
+        *sep1 = 0;
+        char* rest = sep1 + 1;
+        uint32_t startMs = 0, endMs = 600000;
+        char* val = rest;
+        // Support timed format: key|startMs|endMs|text (and legacy key|text)
+        char* sep2 = strchr(rest, '|');
+        if (sep2) {
+            char* sep3 = strchr(sep2 + 1, '|');
+            if (sep3) {
+                *sep2 = 0;
+                *sep3 = 0;
+                startMs = (uint32_t)strtoul(rest, NULL, 10);
+                endMs   = (uint32_t)strtoul(sep2 + 1, NULL, 10);
+                val = sep3 + 1;
+            }
+        }
+        size_t l = strlen(val);
+        while (l > 0 && (val[l - 1] == '\n' || val[l - 1] == '\r')) val[--l] = 0;
+        if (!p[0] || !val[0]) continue;
+        SubEntry* e = &s_subs[s_subCount++];
+        strncpy(e->key, p, sizeof(e->key) - 1);
+        e->key[sizeof(e->key) - 1] = 0;
+        e->startMs = startMs;
+        e->endMs = endMs;
+        size_t di = 0;
+        for (size_t si = 0; val[si] && di + 1 < sizeof(e->text); si++) {
+            if (val[si] == '[') {
+                const char* end = strchr(val + si, ']');
+                if (end) { si = (size_t)(end - val); continue; }
+            }
+            e->text[di++] = val[si];
+        }
+        e->text[di] = 0;
+    }
+    fclose(f);
+}
+
+static void lookup_subtitle(const char* sceneBase) {
+    s_voCurScene[0] = 0;
+    if (!sceneBase || !sceneBase[0]) return;
+    if (s_subCount == 0) load_subtitles_table();
+    strncpy(s_voCurScene, sceneBase, sizeof(s_voCurScene) - 1);
+    s_voCurScene[sizeof(s_voCurScene) - 1] = 0;
+}
+
+const char* sound_current_subtitle(void) {
+    if (!s_voActive || !s_voCurScene[0] || s_subCount == 0) return "";
+    uint32_t pos = ndspChnGetSamplePos(VO_CH);
+    if (pos > VO_CHUNK_SAMPLES) pos = VO_CHUNK_SAMPLES;
+    uint32_t played = s_voSamplesDone + pos;
+    if (played > s_voTotalSamples) played = s_voTotalSamples;
+    uint32_t elapsedMs = (s_voRate > 0) ? (uint32_t)(((uint64_t)played * 1000ULL) / (uint64_t)s_voRate) : 0;
+
+    const char* fallback = "";
+    for (int i = 0; i < s_subCount; i++) {
+        if (sub_stricmp(s_subs[i].key, s_voCurScene) != 0) continue;
+        if (elapsedMs >= s_subs[i].startMs && elapsedMs <= s_subs[i].endMs + 450) {
+            return s_subs[i].text;
+        }
+        if (elapsedMs >= s_subs[i].startMs) {
+            fallback = s_subs[i].text;
+        }
+    }
+    return fallback;
+}
 
 // Streaming BGM state on NDSP channel 7
 #define BGM_CH 7
@@ -131,8 +234,7 @@ void sound_stop_music(void) {
     s_bgmDucking = false;
     s_bgmSamplesDone = 0;
     s_bgmSamplesRead = 0;
-    s_bgmWbuf[0].nsamples = 0;
-    s_bgmWbuf[1].nsamples = 0;
+    memset(s_bgmWbuf, 0, sizeof(s_bgmWbuf));
 }
 
 static bool sound_play_music_internal(const char* trackName, bool loop, bool forceRestart) {
@@ -191,6 +293,62 @@ void sound_play_music(const char* trackName) {
 
 bool sound_play_music_oneshot(const char* trackName) {
     return sound_play_music_internal(trackName, false, true);
+}
+
+// Single-shot full-buffer Valve intro audio playback (zero SD streaming contention during video decode!)
+static int16_t* s_introPcm = NULL;
+static ndspWaveBuf s_introWbuf;
+
+void sound_stop_intro_full(void) {
+    if (s_ready) ndspChnWaveBufClear(BGM_CH);
+    if (s_introPcm) { linearFree(s_introPcm); s_introPcm = NULL; }
+    memset(&s_introWbuf, 0, sizeof(s_introWbuf));
+}
+
+float sound_play_intro_full(void) {
+    if (!s_ready) return 0.0f;
+    sound_stop_music();
+    sound_stop_intro_full();
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/music/valve_intro.p3b", P3_BASE_DIR);
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0.0f;
+
+    char magic[4];
+    uint32_t rate = 22050, n = 0;
+    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "P3B1", 4) != 0 ||
+        fread(&rate, 4, 1, f) != 1 || fread(&n, 4, 1, f) != 1 || n < 100 || n > 22050 * 20) {
+        fclose(f);
+        return 0.0f;
+    }
+
+    s_introPcm = (int16_t*)linearAlloc((size_t)n * sizeof(int16_t));
+    if (!s_introPcm) { fclose(f); return 0.0f; }
+    size_t got = fread(s_introPcm, sizeof(int16_t), n, f);
+    fclose(f);
+    if (got < 100) { sound_stop_intro_full(); return 0.0f; }
+
+    // Boost Valve intro dong audio (+44%) so it's loud and clear on 3DS speakers!
+    boost_pcm16_20pct(s_introPcm, got);
+    boost_pcm16_20pct(s_introPcm, got);
+    DSP_FlushDataCache(s_introPcm, got * sizeof(int16_t));
+
+    ndspChnReset(BGM_CH);
+    ndspChnSetInterp(BGM_CH, NDSP_INTERP_LINEAR);
+    ndspChnSetRate(BGM_CH, (float)(rate > 1000 ? rate : 22050));
+    ndspChnSetFormat(BGM_CH, NDSP_FORMAT_MONO_PCM16);
+    float mix[12] = { 1.0f, 1.0f, 0 };
+    ndspChnSetMix(BGM_CH, mix);
+    ndspChnSetPaused(BGM_CH, false);
+
+    memset(&s_introWbuf, 0, sizeof(ndspWaveBuf));
+    s_introWbuf.data_vaddr = s_introPcm;
+    s_introWbuf.nsamples = (uint32_t)got;
+    s_introWbuf.looping = false;
+    ndspChnWaveBufAdd(BGM_CH, &s_introWbuf);
+
+    return (float)got / (float)(rate > 1000 ? rate : 22050);
 }
 
 bool sound_music_active(void) {
@@ -343,6 +501,9 @@ void sound_stop_voice(void) {
     if (s_voFile) { fclose(s_voFile); s_voFile = NULL; }
     memset(s_voWbuf, 0, sizeof(s_voWbuf));
     s_voActive = false;
+    s_voSamplesDone = 0;
+    s_voSamplesRead = 0;
+    s_voCurScene[0] = 0;
 }
 
 bool sound_play_voice(const char* sceneBase) {
@@ -370,7 +531,9 @@ bool sound_play_voice(const char* sceneBase) {
     s_voRate = rate > 1000 ? rate : 22050;
     s_voTotalSamples = n;
     s_voSamplesRead = 0;
+    s_voSamplesDone = 0;
     s_voActive = true;
+    lookup_subtitle(sceneBase);
 
     ndspChnReset(VO_CH);
     ndspChnSetInterp(VO_CH, NDSP_INTERP_LINEAR);
@@ -390,6 +553,10 @@ void sound_update_voice(void) {
     bool anyPlaying = false;
     for (int i = 0; i < 2; i++) {
         if (s_voWbuf[i].status == NDSP_WBUF_DONE) {
+            if (s_voWbuf[i].nsamples > 0) {
+                s_voSamplesDone += s_voWbuf[i].nsamples;
+                s_voWbuf[i].nsamples = 0;
+            }
             if (vo_fill_and_queue(i)) anyPlaying = true;
         } else if (s_voWbuf[i].status == NDSP_WBUF_QUEUED || s_voWbuf[i].status == NDSP_WBUF_PLAYING) {
             anyPlaying = true;
@@ -432,6 +599,7 @@ void sound_init(void) {
     s_bgmBuf[1] = (int16_t*)linearAlloc(BGM_CHUNK_SAMPLES * sizeof(int16_t));
     s_voBuf[0]  = (int16_t*)linearAlloc(VO_CHUNK_SAMPLES * sizeof(int16_t));
     s_voBuf[1]  = (int16_t*)linearAlloc(VO_CHUNK_SAMPLES * sizeof(int16_t));
+    load_subtitles_table();
 
     for (int i = 0; i < SND_COUNT; i++) {
         char path[256];

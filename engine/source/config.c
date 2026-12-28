@@ -15,7 +15,9 @@ GameConfig g_cfg = {
     .show_minimap = false,
     .auto_dual_portal = false,
     .stereo_depth = 1.0f,
-    .target_fps = 60
+    .target_fps = 60,
+    .subtitles = true,
+    .death_mode = 1
 };
 
 void config_load(void) {
@@ -53,7 +55,8 @@ void config_load(void) {
         } else if (strcmp(k, "target_fps") == 0) {
             int f = atoi(v);
             g_cfg.target_fps = (f >= 45) ? 60 : 30;
-        }
+        } else if (strcmp(k, "subtitles") == 0) g_cfg.subtitles = atoi(v) != 0;
+        else if (strcmp(k, "death_mode") == 0) g_cfg.death_mode = atoi(v) != 0 ? 1 : 0;
     }
     fclose(f);
 }
@@ -76,6 +79,8 @@ void config_save(void) {
     fprintf(f, "auto_dual_portal=%d\n", g_cfg.auto_dual_portal ? 1 : 0);
     fprintf(f, "stereo_depth=%.2f\n", g_cfg.stereo_depth);
     fprintf(f, "target_fps=%d\n", g_cfg.target_fps == 60 ? 60 : 30);
+    fprintf(f, "subtitles=%d\n", g_cfg.subtitles ? 1 : 0);
+    fprintf(f, "death_mode=%d\n", g_cfg.death_mode ? 1 : 0);
     fclose(f);
 }
 

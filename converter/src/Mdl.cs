@@ -92,8 +92,11 @@ namespace Portal3DS
                     skins[f, r] = BitConverter.ToInt16(mdl, skinIdx + (f * numSkinRef + r) * 2);
 
             // VVD
+            bool useLowLod = path.IndexOf("chell", StringComparison.OrdinalIgnoreCase) >= 0;
+            int numVvdLods = BitConverter.ToInt32(vvd, 12);
+            int targetLod = useLowLod ? Math.Min(2, Math.Max(0, numVvdLods - 1)) : 0;
             int numFixups = BitConverter.ToInt32(vvd, 48), fixupStart = BitConverter.ToInt32(vvd, 52), vertStart = BitConverter.ToInt32(vvd, 56);
-            int lod0Count = BitConverter.ToInt32(vvd, 16);
+            int lodVertCount = BitConverter.ToInt32(vvd, 16 + targetLod * 4);
             var vlist = new List<int>(); // vvd vertex index per logical vertex
             if (numFixups > 0)
             {
@@ -101,12 +104,13 @@ namespace Portal3DS
                 {
                     int fo = fixupStart + i * 12;
                     int lod = BitConverter.ToInt32(vvd, fo), src = BitConverter.ToInt32(vvd, fo + 4), cnt = BitConverter.ToInt32(vvd, fo + 8);
-                    if (lod >= 0) for (int k = 0; k < cnt; k++) vlist.Add(src + k);
+                    if (lod >= targetLod) for (int k = 0; k < cnt; k++) vlist.Add(src + k);
                 }
             }
-            else for (int i = 0; i < lod0Count; i++) vlist.Add(i);
+            else for (int i = 0; i < lodVertCount; i++) vlist.Add(i);
 
             var outVerts = new List<float[]>();
+            var vertBones = useLowLod ? new List<byte[]>() : null;
             var meshes = new List<int[]>(); // matRef, first, count
             Vec3 mn = new Vec3(1e9f, 1e9f, 1e9f), mx = new Vec3(-1e9f, -1e9f, -1e9f);
 
@@ -126,8 +130,10 @@ namespace Portal3DS
                     int numMeshes = BitConverter.ToInt32(mdl, mo + 72), meshIdx = BitConverter.ToInt32(mdl, mo + 76);
                     int modelVertStart = BitConverter.ToInt32(mdl, mo + 84) / 48;
                     int vmo = vbpo + vModelOfs + m * 8;
+                    int vNumLods = BitConverter.ToInt32(vtx, vmo);
                     int vLodOfs = BitConverter.ToInt32(vtx, vmo + 4);
-                    int vlo = vmo + vLodOfs; // LOD 0
+                    int useLod = Math.Min(targetLod, Math.Max(0, vNumLods - 1));
+                    int vlo = vmo + vLodOfs + useLod * 12;
                     int vNumMeshes = BitConverter.ToInt32(vtx, vlo), vMeshOfs = BitConverter.ToInt32(vtx, vlo + 4);
                     for (int me = 0; me < numMeshes && me < vNumMeshes; me++)
                     {
@@ -160,6 +166,20 @@ namespace Portal3DS
                                     {
                                         float rx = -v[1], ry = v[0]; v[0] = rx; v[1] = ry;
                                         float rnx = -v[4], rny = v[3]; v[3] = rnx; v[4] = rny;
+                                    }
+                                    if (vertBones != null)
+                                    {
+                                        // Read real Source mstudio_boneweight_t (vo+0..15): 3 floats weights + 3 bytes bone ids + 1 byte numbones
+                                        float bw0 = BitConverter.ToSingle(vvd, vo);
+                                        float bw1 = BitConverter.ToSingle(vvd, vo + 4);
+                                        byte bi0 = vvd[vo + 12];
+                                        byte bi1 = vvd[vo + 13];
+                                        byte nbw = vvd[vo + 15];
+                                        if (nbw <= 1 || bw1 < 0.01f) { bw0 = 1.0f; bw1 = 0.0f; bi1 = bi0; }
+                                        else { float s = bw0 + bw1; if (s > 1e-4f) { bw0 /= s; bw1 /= s; } else { bw0 = 1.0f; bw1 = 0.0f; } }
+                                        int iw0 = Math.Max(0, Math.Min(255, (int)Math.Round(bw0 * 255.0f)));
+                                        int iw1 = 255 - iw0;
+                                        vertBones.Add(new byte[] { bi0, bi1, (byte)iw0, (byte)iw1 });
                                     }
                                     outVerts.Add(v);
                                     mn = new Vec3(Math.Min(mn.X, v[0]), Math.Min(mn.Y, v[1]), Math.Min(mn.Z, v[2]));
@@ -200,6 +220,10 @@ namespace Portal3DS
                     bw.Write((sbyte)Math.Max(-127, Math.Min(127, (int)(v[5] * 127))));
                     bw.Write((byte)0);
                 }
+            }
+            if (vertBones != null)
+            {
+                ChellAnim.ExportChellPoses(fs, mdl, vertBones, outVerts, outRoot, log);
             }
             return true;
         }
