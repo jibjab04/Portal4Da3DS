@@ -1,5 +1,6 @@
 #include "sound.h"
 #include "config.h"
+#include "entity.h"
 #include <3ds.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,32 @@ static const char* s_names[SND_COUNT] = {
     "elevator_move_loop1",
     "elevator_stop1",
     "portal_elevator_chime",
+    // Authentic HL2/Portal Sentry Turret SFX
+    "deploy",
+    "retract",
+    "ping",
+    "shoot1",
+    "shoot2",
+    "shoot3",
+    "die",
+    // Authentic Valve Turret Voice Lines
+    "turret_active_1",
+    "turret_active_2",
+    "turret_active_4",
+    "turret_search_1",
+    "turret_search_2",
+    "turret_search_4",
+    "turret_retire_1",
+    "turret_retire_2",
+    "turret_pickup_1",
+    "turret_pickup_3",
+    "turret_pickup_6",
+    "turret_tipped_1",
+    "turret_tipped_2",
+    "turret_disabled_2",
+    "turret_disabled_4",
+    "turret_disabled_6",
+    "turret_fizzler_1",
 };
 
 static P3Sound s_snd[SND_COUNT];
@@ -63,7 +90,7 @@ static bool s_voActive = false;
 static bool s_voIs16Bit = true;
 static char s_voCurScene[48] = {0};
 
-#define MAX_SUBS 512
+#define MAX_SUBS 1024
 typedef struct {
     char key[40];
     uint32_t startMs;
@@ -465,9 +492,9 @@ const char* sound_music_for_map(const char* mapName) {
     if (strncmp(mapName, "testchmb_a_09", 13) == 0 || strncmp(mapName, "testchmb_a_10", 13) == 0) return "portal_procedural_jiggle_bone";
     if (strncmp(mapName, "testchmb_a_11", 13) == 0 || strncmp(mapName, "testchmb_a_13", 13) == 0) return "portal_no_cake_for_you";
     if (strncmp(mapName, "testchmb_a_14", 13) == 0 || strncmp(mapName, "testchmb_a_15", 13) == 0) return "portal_4000_degrees_kelvin";
-    if (strncmp(mapName, "escape_00", 9) == 0) return "portal_stop_what_you_are_doing";
-    if (strncmp(mapName, "escape_01", 9) == 0) return "portal_you_cant_escape_you_know";
-    if (strncmp(mapName, "escape_02", 9) == 0) return "portal_youre_not_a_good_person";
+    if (strncmp(mapName, "escape_00", 9) == 0) return "";
+    if (strncmp(mapName, "escape_01", 9) == 0) return "";
+    if (strncmp(mapName, "escape_02", 9) == 0) return "";
     return "portal_subject_name_here";
 }
 
@@ -772,78 +799,6 @@ void sound_init(void) {
             s_snd[SND_ELEV_CHIME].rate = rate;
         }
     }
-    if (!s_snd[SND_TURRET_PING].data) {
-        uint32_t rate = 16000;
-        uint32_t n = (rate * 7) / 25; // 0.28s two-tone Aperture sentry target-acquired ping
-        int16_t* buf = (int16_t*)linearAlloc(n * sizeof(int16_t));
-        if (buf) {
-            const float twoPi = 6.2831853f;
-            for (uint32_t i = 0; i < n; i++) {
-                float ts = (float)i / (float)rate;
-                float n1 = (ts < 0.14f) ? (expf(-ts * 18.0f) * sinf(twoPi * 1175.0f * ts)) : 0.0f;
-                float t2 = ts - 0.09f;
-                float n2 = (t2 > 0.0f) ? (expf(-t2 * 14.0f) * sinf(twoPi * 1760.0f * t2)) : 0.0f;
-                float s = (n1 * 0.7f + n2 * 0.85f) * 0.75f;
-                if (s > 1.0f) s = 1.0f;
-                if (s < -1.0f) s = -1.0f;
-                buf[i] = (int16_t)(s * 22000.0f);
-            }
-            boost_pcm16_20pct(buf, n);
-            DSP_FlushDataCache(buf, n * sizeof(int16_t));
-            s_snd[SND_TURRET_PING].data = buf;
-            s_snd[SND_TURRET_PING].samples = n;
-            s_snd[SND_TURRET_PING].rate = rate;
-        }
-    }
-    if (!s_snd[SND_TURRET_FIRE].data) {
-        uint32_t rate = 16000;
-        uint32_t n = (rate * 9) / 100; // 0.09s crisp sentry gunshot pop
-        int16_t* buf = (int16_t*)linearAlloc(n * sizeof(int16_t));
-        if (buf) {
-            uint32_t rng = 0x91827364u;
-            float lp = 0.0f;
-            for (uint32_t i = 0; i < n; i++) {
-                float t = (float)i / (float)n;
-                rng = rng * 1664525u + 1013904223u;
-                float white = ((float)(int32_t)(rng >> 16) / 32768.0f) - 1.0f;
-                lp += 0.35f * (white - lp);
-                float snap = expf(-t * 28.0f) * (white * 0.75f + sinf(t * 95.0f) * 0.55f);
-                float tail = expf(-t * 10.0f) * lp * 0.55f;
-                float s = snap + tail;
-                if (s > 1.0f) s = 1.0f;
-                if (s < -1.0f) s = -1.0f;
-                buf[i] = (int16_t)(s * 23000.0f);
-            }
-            boost_pcm16_20pct(buf, n);
-            DSP_FlushDataCache(buf, n * sizeof(int16_t));
-            s_snd[SND_TURRET_FIRE].data = buf;
-            s_snd[SND_TURRET_FIRE].samples = n;
-            s_snd[SND_TURRET_FIRE].rate = rate;
-        }
-    }
-    if (!s_snd[SND_TURRET_TIP].data) {
-        uint32_t rate = 16000;
-        uint32_t n = (rate * 9) / 20; // 0.45s descending sentry shutdown chirp
-        int16_t* buf = (int16_t*)linearAlloc(n * sizeof(int16_t));
-        if (buf) {
-            float phase = 0.0f;
-            for (uint32_t i = 0; i < n; i++) {
-                float t = (float)i / (float)n;
-                float freq = 960.0f * expf(-t * 1.55f);
-                phase += 6.2831853f * freq / (float)rate;
-                float env = expf(-t * 2.8f) * (1.0f - t);
-                float s = (0.65f * sinf(phase) + 0.25f * sinf(phase * 2.0f)) * env;
-                if (s > 1.0f) s = 1.0f;
-                if (s < -1.0f) s = -1.0f;
-                buf[i] = (int16_t)(s * 22000.0f);
-            }
-            boost_pcm16_20pct(buf, n);
-            DSP_FlushDataCache(buf, n * sizeof(int16_t));
-            s_snd[SND_TURRET_TIP].data = buf;
-            s_snd[SND_TURRET_TIP].samples = n;
-            s_snd[SND_TURRET_TIP].rate = rate;
-        }
-    }
     s_ready = true;
 }
 
@@ -872,6 +827,36 @@ void sound_play(SoundId id, float volume) {
     ndspChnWaveBufClear(ch);
     ndspChnSetRate(ch, (float)s_snd[id].rate);
     float mix[12] = { volume, volume, 0 };
+    ndspChnSetMix(ch, mix);
+    memset(&s_wbuf[ch], 0, sizeof(ndspWaveBuf));
+    s_wbuf[ch].data_vaddr = s_snd[id].data;
+    s_wbuf[ch].nsamples = s_snd[id].samples;
+    s_wbuf[ch].looping = false;
+    ndspChnWaveBufAdd(ch, &s_wbuf[ch]);
+}
+
+void sound_play_3d(SoundId id, float baseVol, Vec3 srcPos, float maxDist) {
+    if (!s_ready || (unsigned)id >= SND_COUNT || !s_snd[id].data || maxDist <= 1.0f) return;
+    Vec3 eye = player_eye_pos();
+    Vec3 d = v3_sub(srcPos, eye);
+    float dist = v3_len(d);
+    if (dist >= maxDist) return;
+    float falloff = 1.0f - (dist / maxDist);
+    float vol = baseVol * falloff * (0.45f + 0.55f * falloff);
+    if (vol < 0.02f) return;
+    float pan = 0.0f;
+    if (dist > 8.0f) {
+        Vec3 right;
+        angles_to_basis(0.0f, g_player.yaw, 0.0f, NULL, &right, NULL);
+        pan = clampf(v3_dot(v3_mul(d, 1.0f / dist), right), -1.0f, 1.0f);
+    }
+    float lVol = vol * clampf(1.0f - pan * 0.55f, 0.25f, 1.0f);
+    float rVol = vol * clampf(1.0f + pan * 0.55f, 0.25f, 1.0f);
+    int ch = s_nextCh;
+    s_nextCh = (s_nextCh + 1) % 6;
+    ndspChnWaveBufClear(ch);
+    ndspChnSetRate(ch, (float)s_snd[id].rate);
+    float mix[12] = { lVol, rVol, 0 };
     ndspChnSetMix(ch, mix);
     memset(&s_wbuf[ch], 0, sizeof(ndspWaveBuf));
     s_wbuf[ch].data_vaddr = s_snd[id].data;

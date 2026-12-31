@@ -291,7 +291,8 @@ namespace Portal3DS
                     else speechGaps++;
                 }
                 int extraSilence = Math.Max(0, targetSamples - totalClipSamples - fixedGapTotal);
-                int perSpeechGap = speechGaps > 0 ? Math.Min(RATE * 4, extraSilence / speechGaps) : 0;
+                // Keep natural Valve pacing without awkward multi-second dead silence between opening Chamber 00 sentences
+                int perSpeechGap = speechGaps > 0 ? Math.Min((int)(RATE * 0.85f), extraSilence / speechGaps) : 0;
                 int totalGapSamples = fixedGapTotal;
                 for (int k = 0; k + 1 < clips.Count; k++)
                 {
@@ -375,6 +376,66 @@ namespace Portal3DS
                 }
                 done.Add(baseName);
                 exported++;
+            }
+
+            // Also export GLaDOS security camera destroyed lines (cam_destroyed_1..5) & Personality Core lines!
+            var extraVo = new Tuple<string, string, string>[] {
+                Tuple.Create("cam_destroyed_1", "vo/aperture_ai/generic_security_camera_destroyed-1.wav", "Vital testing apparatus destroyed."),
+                Tuple.Create("cam_destroyed_2", "vo/aperture_ai/generic_security_camera_destroyed-2.wav", "Vital testing apparatus destroyed."),
+                Tuple.Create("cam_destroyed_3", "vo/aperture_ai/generic_security_camera_destroyed-3.wav", "Please be advised that a noticeable taste of blood is not part of any test protocol."),
+                Tuple.Create("cam_destroyed_4", "vo/aperture_ai/generic_security_camera_destroyed-4.wav", "The Enrichment Center reminds you that the Aperture Science camera is watching you."),
+                Tuple.Create("cam_destroyed_5", "vo/aperture_ai/generic_security_camera_destroyed-5.wav", "Notice: tampering with Aperture Science security hardware is strictly prohibited."),
+                Tuple.Create("core_curious_1", "vo/aperture_ai/escape_02_sphere_curiosity-01.wav", "Ooh, what's that? What's that?"),
+                Tuple.Create("core_curious_2", "vo/aperture_ai/escape_02_sphere_curiosity-03.wav", "Who are you? What is that? Oh, what's this?"),
+                Tuple.Create("core_curious_3", "vo/aperture_ai/escape_02_sphere_curiosity-05.wav", "Hey! Where are we going?"),
+                Tuple.Create("core_curious_4", "vo/aperture_ai/escape_02_sphere_curiosity-08.wav", "What's that thing? Is it dangerous?"),
+                Tuple.Create("core_curious_5", "vo/aperture_ai/escape_02_sphere_curiosity-11.wav", "Ooh, look at that! What does it do?"),
+                Tuple.Create("core_anger_1", "vo/aperture_ai/escape_02_sphere_anger-00.wav", "*Aggressive snarling*"),
+                Tuple.Create("core_anger_2", "vo/aperture_ai/escape_02_sphere_anger-02.wav", "*Angry growling*"),
+                Tuple.Create("core_anger_3", "vo/aperture_ai/escape_02_sphere_anger-05.wav", "*Furious roaring*"),
+                Tuple.Create("core_anger_4", "vo/aperture_ai/escape_02_sphere_anger-08.wav", "*Rage snarling*"),
+                Tuple.Create("core_anger_5", "vo/aperture_ai/escape_02_sphere_anger-11.wav", "*Growling*"),
+                Tuple.Create("core_cake_1", "vo/aperture_ai/escape_02_sphere_cakemix-01.wav", "One 18.25 ounce package chocolate cake mix."),
+                Tuple.Create("core_cake_2", "vo/aperture_ai/escape_02_sphere_cakemix-03.wav", "One can prepared coconut pecan frosting."),
+                Tuple.Create("core_cake_3", "vo/aperture_ai/escape_02_sphere_cakemix-06.wav", "Three fourths cup vegetable oil, four large eggs."),
+                Tuple.Create("core_cake_4", "vo/aperture_ai/escape_02_sphere_cakemix-09.wav", "Fish shaped crackers. Fish shaped candies. Fish shaped solid waste."),
+                Tuple.Create("core_cake_5", "vo/aperture_ai/escape_02_sphere_cakemix-12.wav", "Unsaturated polyester resin. Fiberglass surface resins."),
+            };
+            foreach (var ev in extraVo)
+            {
+                if (done.Contains(ev.Item1)) continue;
+                byte[] raw = fs.Read("sound/" + ev.Item2);
+                if (raw == null) continue;
+                var clip = DecodeWavToS16(raw, RATE);
+                if (clip == null || clip.Length < 100) continue;
+                string outPath = Path.Combine(outRoot, "vo", ev.Item1 + ".p3v");
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                using (var f = File.Create(outPath))
+                using (var bw = new BinaryWriter(f))
+                {
+                    bw.Write(Encoding.ASCII.GetBytes("P3V2"));
+                    bw.Write(RATE);
+                    bw.Write(clip.Length);
+                    var ub = new byte[clip.Length * 2];
+                    Buffer.BlockCopy(clip, 0, ub, 0, ub.Length);
+                    bw.Write(ub);
+                }
+                int durMs = (int)((long)clip.Length * 1000 / RATE);
+                string capTxt = ev.Item3;
+                string capKey = Path.GetFileNameWithoutExtension(ev.Item2);
+                string foundCap;
+                if (captions.TryGetValue("aperture_ai." + capKey, out foundCap) && !string.IsNullOrEmpty(foundCap)) capTxt = foundCap;
+                else if (captions.TryGetValue(capKey, out foundCap) && !string.IsNullOrEmpty(foundCap)) capTxt = foundCap;
+                subSb.AppendLine(ev.Item1 + "|0|" + durMs + "|" + capTxt);
+                done.Add(ev.Item1);
+                exported++;
+            }
+
+            // Guarantee Chamber 19 cube tube return line has a subtitle even if caption lookup missed it
+            string subAll = subSb.ToString();
+            if (subAll.IndexOf("ai_escape_speaker03 - back in testing area", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                subSb.AppendLine("ai_escape_speaker03 - back in testing area|0|9000|Hello? Where are you? I know you're there. I can feel you here.");
             }
             if (subSb.Length > 0)
             {

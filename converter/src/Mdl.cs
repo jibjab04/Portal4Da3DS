@@ -92,7 +92,9 @@ namespace Portal3DS
                     skins[f, r] = BitConverter.ToInt16(mdl, skinIdx + (f * numSkinRef + r) * 2);
 
             // VVD
-            bool useLowLod = path.IndexOf("chell", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isChell = path.IndexOf("chell", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isTurret01 = path.IndexOf("models/props/turret_01", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool useLowLod = isChell;
             int numVvdLods = BitConverter.ToInt32(vvd, 12);
             int targetLod = useLowLod ? Math.Min(2, Math.Max(0, numVvdLods - 1)) : 0;
             int numFixups = BitConverter.ToInt32(vvd, 48), fixupStart = BitConverter.ToInt32(vvd, 52), vertStart = BitConverter.ToInt32(vvd, 56);
@@ -110,7 +112,7 @@ namespace Portal3DS
             else for (int i = 0; i < lodVertCount; i++) vlist.Add(i);
 
             var outVerts = new List<float[]>();
-            var vertBones = useLowLod ? new List<byte[]>() : null;
+            var vertBones = (isChell || isTurret01) ? new List<byte[]>() : null;
             var meshes = new List<int[]>(); // matRef, first, count
             Vec3 mn = new Vec3(1e9f, 1e9f, 1e9f), mx = new Vec3(-1e9f, -1e9f, -1e9f);
 
@@ -221,9 +223,13 @@ namespace Portal3DS
                     bw.Write((byte)0);
                 }
             }
-            if (vertBones != null)
+            if (vertBones != null && isChell)
             {
                 ChellAnim.ExportChellPoses(fs, mdl, vertBones, outVerts, outRoot, log);
+            }
+            else if (vertBones != null && isTurret01)
+            {
+                TurretAnim.ExportTurretPoses(mdl, vertBones, outVerts, isStaticProp, outRoot, log);
             }
             return true;
         }

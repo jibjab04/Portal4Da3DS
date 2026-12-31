@@ -13,6 +13,12 @@ namespace Portal3DS
 {
     public class CiaBuilder
     {
+        public const int VersionMajor = 1;
+        public const int VersionMinor = 1;
+        public const int VersionMicro = 2;
+        public const int TitleVersion = (VersionMajor << 10) | (VersionMinor << 4) | VersionMicro; // 1042 (0x0412) = v1.1.2
+        public static string VersionString { get { return VersionMajor + "." + VersionMinor + "." + VersionMicro; } }
+
         readonly string appDir;   // folder containing PortalConverter.exe
         readonly Action<string> log;
 
@@ -76,7 +82,7 @@ namespace Portal3DS
             string rsf = Path.Combine(EngineDir, "app.rsf");
             if (!File.Exists(rsf)) { log("ERROR: app.rsf missing in engine folder"); return false; }
             string cia = Path.Combine(outputDir, "Portal3DS.cia");
-            if (!Run(makerom, string.Format("-f cia -o \"{0}\" -rsf \"{1}\" -target t -exefslogo -elf \"{2}\" -icon \"{3}\" -banner \"{4}\" -DAPP_ENCRYPTED=false -DAPP_UNIQUE_ID=0xF0A7B", cia, rsf, elf, smdh, bnr))) return false;
+            if (!Run(makerom, string.Format("-f cia -o \"{0}\" -rsf \"{1}\" -target t -exefslogo -elf \"{2}\" -icon \"{3}\" -banner \"{4}\" -ver {5} -DAPP_ENCRYPTED=false -DAPP_UNIQUE_ID=0xF0A7B", cia, rsf, elf, smdh, bnr, TitleVersion))) return false;
             log("Created " + cia);
             if (File.Exists(x3dsx))
             {

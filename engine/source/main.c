@@ -329,13 +329,14 @@ int main(int argc, char** argv) {
                 }
             }
 
-            int substeps = (simDt > 0.020f) ? ((simDt > 0.040f) ? 3 : 2) : 1;
+            int substeps = (simDt > 0.026f) ? 2 : 1;
             float sdt = simDt / (float)substeps;
             for (int sub = 0; sub < substeps; sub++) {
                 player_update(sdt, g_input.moveFwd, g_input.moveRight,
                               g_input.jumpPressed,
                               g_input.crouchHeld,
-                              sub == 0 ? g_input.usePressed : false);
+                              sub == 0 ? g_input.usePressed : false,
+                              sub == 0 ? g_input.throwPressed : false);
                 entity_update(sdt);
                 portal_update(sdt);
             }

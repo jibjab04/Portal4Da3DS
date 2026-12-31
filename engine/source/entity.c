@@ -152,8 +152,16 @@ static SafeTrailEntry s_safeTrail[MAX_SAFE_TRAIL];
 static int s_safeTrailHead = 0;
 static int s_safeTrailCount = 0;
 static int s_activeVoiceEnt = -1;
+static int s_camDestroyCount = 0;
+static int s_coreVoIdx[3] = { 0, 0, 0 };
 static bool    is_safe_checkpoint_pos(Vec3 pos);
 static void    record_safe_trail(Vec3 pos, float yaw);
+
+static SoundId pick_turret_vo(SoundId base, int count) {
+    static uint32_t s_rng = 0x51A27B39u;
+    s_rng = s_rng * 1664525u + 1013904223u;
+    return (SoundId)((int)base + (int)((s_rng >> 16) % (uint32_t)count));
+}
 
 static uint8_t classify_prop_lod(const char* modelStr, bool isGameplayTurret) {
     if (!modelStr || !modelStr[0]) return 0;
@@ -468,12 +476,14 @@ static void spawn_energy_ball(int launcherEnt, Vec3 origin, Vec3 dir, float spee
                 }
             }
             g_balls[i].active = true;
+            g_balls[i].isInfinite = (life <= -0.5f);
             g_balls[i].launcherEnt = launcherEnt;
             g_balls[i].pos = spawnP;
             g_balls[i].vel = v3_mul(nd, speed > 40.0f ? speed : 220.0f);
-            g_balls[i].life = life > 1.0f ? life : 12.0f;
+            g_balls[i].life = (life <= -0.5f) ? 99999.0f : (life > 1.0f ? life : 12.0f);
+            g_balls[i].propBounceCooldown = 0.0f;
             g_balls[i].bounces = 0;
-            sound_play(SND_ENERGY_BOUNCE, 0.7f);
+            sound_play_3d(SND_ENERGY_BOUNCE, 0.7f, spawnP, 780.0f);
             return;
         }
     }
@@ -731,7 +741,8 @@ static void execute_input(Entity* e, const char* input, const char* param, int a
     if (stricmp_p3(input, "Enable") == 0 || stricmp_p3(input, "Activate") == 0) {
         if (strstr(e->targetname, "stop_player_from_transitioning") != NULL ||
             strstr(e->targetname, "block_crazy_player_escaping_trap") != NULL ||
-            strstr(e->targetname, "brush_block_crazy_player_with_box") != NULL) return;
+            strstr(e->targetname, "brush_block_crazy_player_with_box") != NULL ||
+            stricmp_p3(e->targetname, "player_clip_glados") == 0) return;
         if (strstr(e->targetname, "trigger_push_player_yp") != NULL && g_endingPhase != END_NONE) return;
         e->enabled = true;
         if (e->kind == ENT_VGUI_SCREEN) {
@@ -1297,11 +1308,12 @@ static void execute_input(Entity* e, const char* input, const char* param, int a
         // Don't play normal GLaDOS combat/nag voice lines while she is being destroyed!
         if (g_endingPhase != END_NONE) return;
         int myIdx = (int)(e - g_ents);
+        // Prevent double/echoing playback if this exact scene is already active (e.g. Ch 19 cube tube trigger!)
+        if (e->scenePlaying && s_activeVoiceEnt == myIdx && sound_voice_active()) return;
         e->scenePlaying = true;
         e->timer = 0.0f;
         e->sceneHasAudio = e->sceneBase[0] ? sound_play_voice(e->sceneBase) : false;
         if (e->sceneHasAudio) {
-            // If another scene previously owned the voice channel, clear its ownership cleanly
             if (s_activeVoiceEnt >= 0 && s_activeVoiceEnt != myIdx && s_activeVoiceEnt < g_entCount) {
                 g_ents[s_activeVoiceEnt].sceneHasAudio = false;
             }
@@ -1326,6 +1338,12 @@ static void execute_input(Entity* e, const char* input, const char* param, int a
         }
         return;
     }
+    if ((stricmp_p3(input, "StopSound") == 0 || stricmp_p3(input, "FadeOut") == 0) && e->kind == ENT_AMBIENT_GENERIC) {
+        if (strstr(e->targetname, "music") || strstr(e->sceneBase, "song")) {
+            sound_stop_music();
+        }
+        return;
+    }
     if (stricmp_p3(input, "PlaySound") == 0 && e->kind == ENT_AMBIENT_GENERIC) {
         if (strstr(e->sceneBase, "toilet_flush") || strstr(e->targetname, "toilet_flush")) {
             sound_play(SND_TOILET_FLUSH, 0.95f);
@@ -1334,9 +1352,18 @@ static void execute_input(Entity* e, const char* input, const char* param, int a
             sound_play(SND_BUTTON, 0.75f);
             player_show_msg("APERTURE SANITATION: THANK YOU", 3.0f);
         } else if (strstr(e->sceneBase, "chime") || strstr(e->targetname, "chime")) {
-            sound_play(SND_ELEV_CHIME, 0.85f);
+            sound_play_3d(SND_ELEV_CHIME, 0.85f, e->origin, 900.0f);
         } else if (strstr(e->sceneBase, "button_down") || strstr(e->sceneBase, "button_up")) {
-            sound_play(SND_BUTTON, 0.65f);
+            sound_play_3d(SND_BUTTON, 0.65f, e->origin, 750.0f);
+        } else if (strstr(e->sceneBase, "Portal.song8") || strstr(e->sceneBase, "song8")) {
+            sound_play_music("portal_stop_what_you_are_doing");
+        } else if (strstr(e->sceneBase, "Portal.song9") || strstr(e->sceneBase, "song9")) {
+            sound_play_music("portal_you_cant_escape_you_know");
+        } else if (strstr(e->sceneBase, "Portal.song10") || strstr(e->sceneBase, "Portal.song11") ||
+                   strstr(e->sceneBase, "song10") || strstr(e->sceneBase, "song11")) {
+            sound_play_music("portal_youre_not_a_good_person");
+        } else if (strstr(e->sceneBase, "Portal.song12") || strstr(e->sceneBase, "song12")) {
+            sound_play_music("portal_4000_degrees_kelvin");
         }
         return;
     }
@@ -1455,7 +1482,7 @@ void entity_spawn_from_map(void) {
         bool hasRotDist = false;
         int ballCount = 1;
         int skin = 0, solidVal = 6, solidity = 0, spawnflags = 0, spawnpos = 0, startDisabled = 0, portalTwo = 0, activated = 0, rendermode = 0;
-        int cMax = 1, cMin = 0, cInit = 0, compareVal = 0;
+        int cMax = 1, cMin = 0, cInit = 0, compareVal = 0, dmgType = 0, coreType = -1;
         bool hasPortal1 = true, hasPortal2 = true;
         char tplNames[16][48];
         memset(tplNames, 0, sizeof(tplNames));
@@ -1526,6 +1553,8 @@ void entity_spawn_from_map(void) {
             else if (stricmp_p3(tok, "CompareValue") == 0) compareVal = atoi(val);
             else if (strcmp(tok, "CanFirePortal1") == 0) hasPortal1 = atoi(val) != 0;
             else if (strcmp(tok, "CanFirePortal2") == 0) hasPortal2 = atoi(val) != 0;
+            else if (stricmp_p3(tok, "damagetype") == 0) dmgType = atoi(val);
+            else if (stricmp_p3(tok, "CoreType") == 0) coreType = atoi(val);
             else if (strncmp(tok, "Template", 8) == 0 && isdigit((unsigned char)tok[8])) {
                 int ti = atoi(tok + 8) - 1;
                 if (ti >= 0 && ti < 16) {
@@ -1823,11 +1852,21 @@ void entity_spawn_from_map(void) {
         e->isGladosBody = (stricmp_p3(name, "glados_body") == 0);
         e->isRocketTube = (strncmp(name, "tube_model_", 11) == 0);
         e->isGladosCore = (strcmp(cls, "prop_glados_core") == 0);
-        if (e->isGladosCore) e->isCube = true;
+        e->coreType = (int8_t)coreType;
+        e->isFireHurt = (kind == ENT_TRIGGER_HURT && (dmgType & 8) != 0);
+        if (e->isGladosCore) {
+            e->isCube = true;
+            // Official Valve glados_ball_reference.mdl skin families:
+            // skin 0 = Morality (purple), 1 = Curiosity (yellow/orange), 2 = Anger (red), 3 = Cake/Intelligence (blue)
+            if (coreType == 3)      e->skin = 0;
+            else if (coreType == 0) e->skin = 1;
+            else if (coreType == 1) e->skin = 2;
+            else if (coreType == 2) e->skin = 3;
+        }
         if (kind == ENT_ENERGY_LAUNCHER) {
             e->speed = maxSpeed > 10.0f ? maxSpeed : (minSpeed > 10.0f ? minSpeed : 220.0f);
             e->waitTime = ballRespawn > 0.2f ? ballRespawn : 2.0f;
-            e->ballLife = ballLife > 1.0f ? ballLife : 12.0f;
+            e->ballLife = (ballLife <= -0.5f) ? -1.0f : (ballLife > 1.0f ? ballLife : 12.0f);
             e->ballCount = ballCount > 0 ? ballCount : 1;
             e->timer = 0.5f; // fire quickly on room entry!
             if (spawnflags & 4096) e->enabled = false; // SF_COMBINE_BALL_LAUNCHER_START_DISABLED
@@ -1902,7 +1941,8 @@ void entity_spawn_from_map(void) {
             if (kind == ENT_FUNC_BRUSH && solidity == 1) e->solid = false;
             if (strstr(name, "stop_player_from_transitioning") != NULL ||
                 strstr(name, "block_crazy_player_escaping_trap") != NULL ||
-                strstr(name, "brush_block_crazy_player_with_box") != NULL) {
+                strstr(name, "brush_block_crazy_player_with_box") != NULL ||
+                stricmp_p3(name, "player_clip_glados") == 0) {
                 e->enabled = false;
                 e->solid = false;
                 e->visible = false;
@@ -1971,6 +2011,9 @@ void entity_spawn_from_map(void) {
                 e->isCube = true;
                 e->halfExt = v3(18, 18, 18);
                 e->bboxCenter = v3(0, 0, 0);
+            } else if (kind == ENT_PROP_PHYSICS && !e->isGladosCore) {
+                // Match Source SF_PHYSPROP_START_ASLEEP: decorative BTS/office props rest until bumped/grabbed
+                e->sleeping = true;
             }
             if (kind == ENT_PROP_DYNAMIC && strstr(modelStr, "broken") == NULL &&
                 (strstr(modelStr, "box_dropper_cover") || strstr(name, "box_dropper_model_cover"))) {
@@ -2099,7 +2142,7 @@ void entity_spawn_from_map(void) {
                 e->model = model_load("models/props/turret_01.mdl");
                 if (!e->model) e->model = model_load("models/props_bts/bts_turret.mdl");
                 e->lodClass = 0;
-                e->cluster = -1;
+                e->cluster = (int16_t)map_point_cluster(v3_add(origin, v3(0.0f, 0.0f, 24.0f)));
                 e->visible = (e->model != NULL) && e->enabled;
                 e->solid = true;
                 e->sleeping = true;
@@ -2142,18 +2185,37 @@ void entity_spawn_from_map(void) {
         }
     }
 
-    // Hide entities referenced by point_template (all 16 slots!)
+    // Hide entities referenced by point_template (all 16 slots!).
+    // Fix Chamber 13 (testchmb_a_08): when a single-slot template shares a targetname with a second
+    // world cube far away (e.g. "box" at (-470,218,281) vs template "box" at (-83,-290,193)), only hide
+    // the closest entity to the point_template so the starting platform cube stays visible & playable!
     for (int i = 0; i < g_entCount; i++) {
         if (!g_ents[i].used || g_ents[i].kind != ENT_POINT_TEMPLATE || g_ents[i].templatePoolIdx < 0) continue;
         const TemplatePool* pool = &s_tplPools[g_ents[i].templatePoolIdx];
+        int nonEmpty = 0;
+        for (int t = 0; t < 16; t++) if (pool->names[t][0]) nonEmpty++;
         for (int t = 0; t < 16; t++) {
             if (!pool->names[t][0]) continue;
+            if (nonEmpty == 1) {
+                int matchCnt = 0, closestIdx = -1;
+                float bestD = 1e9f;
+                for (int j = 0; j < g_entCount; j++) {
+                    if (j != i && g_ents[j].used && wildcard_match(pool->names[t], g_ents[j].targetname)) {
+                        matchCnt++;
+                        float d = v3_dist(g_ents[j].origin, g_ents[i].origin);
+                        if (d < bestD) { bestD = d; closestIdx = j; }
+                    }
+                }
+                if (matchCnt > 1 && closestIdx >= 0) {
+                    g_ents[closestIdx].isTemplate = true;
+                    g_ents[closestIdx].visible = false;
+                    continue;
+                }
+            }
             for (int j = 0; j < g_entCount; j++) {
                 if (j != i && g_ents[j].used && wildcard_match(pool->names[t], g_ents[j].targetname)) {
                     g_ents[j].isTemplate = true;
                     g_ents[j].visible = false;
-                    // Keep g_ents[j].solid intact so spawn_from_template() clones preserve authored solidity
-                    // (template entities are always skipped by isTemplate guards in collision/update/index loops!)
                 }
             }
         }
@@ -2232,6 +2294,35 @@ void entity_spawn_from_map(void) {
 
     // Sync initial child transforms (e.g. doors starting open with spawnflags & 1 & snapped entrance elevators!) before frame 0!
     entity_sync_parents();
+
+    // Place player squarely inside the entrance elevator cab if info_player_start was authored just outside its doorway
+    for (int i = 0; i < g_entCount; i++) {
+        Entity* trn = &g_ents[i];
+        if (!trn->used || trn->kind != ENT_FUNC_TRACKTRAIN || !trn->target[0]) continue;
+        if (!strstr(trn->targetname, "elevator") && stricmp_p3(trn->targetname, "body") != 0) continue;
+        if (!strstr(trn->target, "p4") && !strstr(trn->target, "P4")) continue;
+        Entity* body = NULL;
+        for (int c = 0; c < g_entCount; c++) {
+            if (g_ents[c].used && g_ents[c].parentIdx == i && g_ents[c].isElevatorBody) { body = &g_ents[c]; break; }
+        }
+        if (!body) continue;
+        float dx = g_player.spawnPos.x - body->origin.x;
+        float dy = g_player.spawnPos.y - body->origin.y;
+        float dxy = sqrtf(dx * dx + dy * dy);
+        if (dxy >= 48.0f && dxy <= 360.0f && fabsf((body->origin.z + 36.0f) - g_player.spawnPos.z) < 96.0f) {
+            float faceYaw = atan2f(dy, dx) * (180.0f / P3_PI);
+            g_player.spawnPos = v3(body->origin.x, body->origin.y, body->origin.z + 36.0f);
+            g_player.pos = g_player.checkpointPos = g_player.spawnPos;
+            g_player.spawnYaw = g_player.yaw = g_player.checkpointYaw = faceYaw;
+            for (int c = 0; c < g_entCount; c++) {
+                if (g_ents[c].used && g_ents[c].parentIdx == i && g_ents[c].isElevatorDoor) {
+                    g_ents[c].visible = false;
+                    g_ents[c].solid = false;
+                }
+            }
+            break;
+        }
+    }
 
     // Universal entrance-elevator snap: if player spawns in mid-air at the top of an entrance elevator shaft
     // (like Chamber 10 testchmb_a_06!), snap the entrance elevator cab up to the top stop with doors open!
@@ -2377,41 +2468,27 @@ void entity_trace_brushes(Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, boo
         if (e->brushModel > 0 && (e->kind != ENT_PROP_PHYSICS || e->motionDisabled) && !e->held) {
             bool carveEnt = checkPortalCarve && (e->kind == ENT_FUNC_BRUSH);
             if (fabsf(e->angles.x) > 0.5f || fabsf(e->angles.y) > 0.5f || fabsf(e->angles.z) > 0.5f) {
-                // Rotated brush entity (e.g. Ch 12 & Ch 18 45-deg brush_rotating_door_wedge!): trace in entity's rotated frame
+                // Rotated brush entity (e.g. Ch 12/18/E1/E2 tilted panels): exact world-space SAT clipping
+                // eliminates the phantom triangular "invisible floor" beak in front of 45/60-deg panels!
                 Vec3 fwd, right, up;
                 angles_to_basis(e->angles.x, e->angles.y, e->angles.z, &fwd, &right, &up);
                 Vec3 left = v3_neg(right);
-                Vec3 ds = v3_sub(start, e->origin), de = v3_sub(end, e->origin);
-                Vec3 ls = v3_add(e->origin, v3(v3_dot(ds, fwd), v3_dot(ds, left), v3_dot(ds, up)));
-                Vec3 le = v3_add(e->origin, v3(v3_dot(de, fwd), v3_dot(de, left), v3_dot(de, up)));
-                Vec3 lExt = v3(0, 0, 0);
-                if (halfExt.x > 0.0f || halfExt.y > 0.0f || halfExt.z > 0.0f) {
-                    lExt.x = fabsf(fwd.x)  * halfExt.x + fabsf(fwd.y)  * halfExt.y + fabsf(fwd.z)  * halfExt.z;
-                    lExt.y = fabsf(left.x) * halfExt.x + fabsf(left.y) * halfExt.y + fabsf(left.z) * halfExt.z;
-                    lExt.z = fabsf(up.x)   * halfExt.x + fabsf(up.y)   * halfExt.y + fabsf(up.z)   * halfExt.z;
-                }
                 TraceResult sub;
                 memset(&sub, 0, sizeof(sub));
                 sub.fraction = tr->fraction;
-                sub.endpos = le;
+                sub.endpos = end;
                 sub.hitMat = -1;
                 sub.hitBrush = -1;
                 sub.hitEnt = -1;
-                // Trace without local-space portal carving, then apply world-space portal carving after rotating normal back!
-                map_trace_submodel(e->brushModel, e->origin, ls, le, lExt, mask, i, false, &sub);
+                map_trace_submodel_rotated(e->brushModel, e->origin, fwd, left, up, start, end, halfExt, mask, i, &sub);
                 if (sub.startSolid || sub.fraction < tr->fraction) {
-                    Vec3 ln = sub.normal;
-                    Vec3 wNorm = (v3_len2(ln) > 1e-6f)
-                        ? v3_norm(v3_add(v3_mul(fwd, ln.x), v3_add(v3_mul(left, ln.y), v3_mul(up, ln.z))))
-                        : v3(0, 0, 0);
+                    Vec3 wNorm = (v3_len2(sub.normal) > 1e-6f) ? v3_norm(sub.normal) : v3(0, 0, 0);
                     bool carved = false;
                     if (carveEnt && portal_both_active()) {
-                        if (sub.startSolid) {
-                            carved = portal_rotated_ent_is_carved(i, start, halfExt, wNorm);
-                        } else if (sub.fraction < tr->fraction) {
-                            Vec3 wHitP = v3_add(start, v3_mul(v3_sub(end, start), sub.fraction));
-                            carved = portal_should_carve_hit(wHitP, wNorm, halfExt);
-                        }
+                        Vec3 wPos = sub.startSolid
+                            ? start
+                            : v3_add(start, v3_mul(v3_sub(end, start), sub.fraction));
+                        carved = portal_rotated_ent_is_carved(i, wPos, halfExt, wNorm);
                     }
                     if (!carved) {
                         if (sub.startSolid) tr->startSolid = true;
@@ -2432,35 +2509,32 @@ void entity_trace_brushes(Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, boo
             if (tMax.x < e->origin.x - 102.0f || tMin.x > e->origin.x + 102.0f ||
                 tMax.y < e->origin.y - 102.0f || tMin.y > e->origin.y + 102.0f ||
                 tMax.z < e->origin.z -  20.0f || tMin.z > e->origin.z + 154.0f) continue;
-            // Solid floor slab + ceiling slab matching round_elevator_body.mdl
-            Vec3 fMin = v3_add(e->origin, v3(-92.0f, -92.0f, -16.0f));
-            Vec3 fMax = v3_add(e->origin, v3( 92.0f,  92.0f,  -2.0f));
+            // Solid floor slab + ceiling slab matching round_elevator_body.mdl (inner radius ~58u)
+            Vec3 fMin = v3_add(e->origin, v3(-84.0f, -84.0f, -16.0f));
+            Vec3 fMax = v3_add(e->origin, v3( 84.0f,  84.0f,  -2.0f));
             trace_aabb_slab(fMin, fMax, start, end, halfExt, i, tr);
-            Vec3 cMin = v3_add(e->origin, v3(-92.0f, -92.0f, 134.0f));
-            Vec3 cMax = v3_add(e->origin, v3( 92.0f,  92.0f, 150.0f));
+            Vec3 cMin = v3_add(e->origin, v3(-84.0f, -84.0f, 134.0f));
+            Vec3 cMax = v3_add(e->origin, v3( 84.0f,  84.0f, 150.0f));
             trace_aabb_slab(cMin, cMax, start, end, halfExt, i, tr);
-            // Solid curved cab walls around the 3 closed sides (only doorway side open!)
-            // round_elevator_doors.mdl sits at local (-46.7, +46.7) = +135 deg in model space!
+            // Tight solid curved cab walls around the 3 closed sides (only doorway side open!)
             float rad = (e->angles.y + 135.0f) * P3_DEG2RAD;
             float dx = cosf(rad), dy = sinf(rad);
             int openSide = (fabsf(dx) >= fabsf(dy)) ? (dx >= 0 ? 0 : 1) : (dy >= 0 ? 2 : 3);
-            // 0=+X, 1=-X, 2=+Y, 3=-Y
-            if (openSide != 0) trace_aabb_slab(v3_add(e->origin, v3( 82, -92, 0)), v3_add(e->origin, v3( 98,  92, 138)), start, end, halfExt, i, tr);
-            if (openSide != 1) trace_aabb_slab(v3_add(e->origin, v3(-98, -92, 0)), v3_add(e->origin, v3(-82,  92, 138)), start, end, halfExt, i, tr);
-            if (openSide != 2) trace_aabb_slab(v3_add(e->origin, v3(-92,  82, 0)), v3_add(e->origin, v3( 92,  98, 138)), start, end, halfExt, i, tr);
-            if (openSide != 3) trace_aabb_slab(v3_add(e->origin, v3(-92, -98, 0)), v3_add(e->origin, v3( 92, -82, 138)), start, end, halfExt, i, tr);
+            if (openSide != 0) trace_aabb_slab(v3_add(e->origin, v3( 56, -78, 0)), v3_add(e->origin, v3( 78,  78, 138)), start, end, halfExt, i, tr);
+            if (openSide != 1) trace_aabb_slab(v3_add(e->origin, v3(-78, -78, 0)), v3_add(e->origin, v3(-56,  78, 138)), start, end, halfExt, i, tr);
+            if (openSide != 2) trace_aabb_slab(v3_add(e->origin, v3(-78,  56, 0)), v3_add(e->origin, v3( 78,  78, 138)), start, end, halfExt, i, tr);
+            if (openSide != 3) trace_aabb_slab(v3_add(e->origin, v3(-78, -78, 0)), v3_add(e->origin, v3( 78, -56, 138)), start, end, halfExt, i, tr);
         } else if (e->isElevatorDoor && e->visible) {
             if (tMax.x < e->origin.x - 96.0f || tMin.x > e->origin.x + 96.0f ||
                 tMax.y < e->origin.y - 96.0f || tMin.y > e->origin.y + 96.0f ||
                 tMax.z < e->origin.z -  8.0f || tMin.z > e->origin.z + 120.0f) continue;
-            // Solid closed elevator doorway slab on the exact openSide face (angles.y + 135 deg)
             float rad = (e->angles.y + 135.0f) * P3_DEG2RAD;
             float dx = cosf(rad), dy = sinf(rad);
             int openSide = (fabsf(dx) >= fabsf(dy)) ? (dx >= 0 ? 0 : 1) : (dy >= 0 ? 2 : 3);
-            if (openSide == 0) trace_aabb_slab(v3_add(e->origin, v3( 60, -64, 0)), v3_add(e->origin, v3( 88,  64, 112)), start, end, halfExt, i, tr);
-            if (openSide == 1) trace_aabb_slab(v3_add(e->origin, v3(-88, -64, 0)), v3_add(e->origin, v3(-60,  64, 112)), start, end, halfExt, i, tr);
-            if (openSide == 2) trace_aabb_slab(v3_add(e->origin, v3(-64,  60, 0)), v3_add(e->origin, v3( 64,  88, 112)), start, end, halfExt, i, tr);
-            if (openSide == 3) trace_aabb_slab(v3_add(e->origin, v3(-64, -88, 0)), v3_add(e->origin, v3( 64, -60, 112)), start, end, halfExt, i, tr);
+            if (openSide == 0) trace_aabb_slab(v3_add(e->origin, v3( 52, -60, 0)), v3_add(e->origin, v3( 74,  60, 112)), start, end, halfExt, i, tr);
+            if (openSide == 1) trace_aabb_slab(v3_add(e->origin, v3(-74, -60, 0)), v3_add(e->origin, v3(-52,  60, 112)), start, end, halfExt, i, tr);
+            if (openSide == 2) trace_aabb_slab(v3_add(e->origin, v3(-60,  52, 0)), v3_add(e->origin, v3( 60,  74, 112)), start, end, halfExt, i, tr);
+            if (openSide == 3) trace_aabb_slab(v3_add(e->origin, v3(-60, -74, 0)), v3_add(e->origin, v3( 60, -52, 112)), start, end, halfExt, i, tr);
         } else if (e->hasPropCollider) {
             if (e->isGrate && (mask & CONTENTS_GRATE) == 0) continue; // portals & turret lasers pass through physics handrails!
             if (tMax.x < e->colMin.x || tMin.x > e->colMax.x ||
@@ -2483,34 +2557,37 @@ void entity_trace_brushes(Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, boo
     if (strncmp(g_map.name, "escape_02", 9) == 0 && (mask & MASK_SOLID) != 0 &&
         tMax.x >= 9100.0f && tMin.x <= 9680.0f && tMax.y >= 1000.0f && tMin.y <= 2000.0f &&
         tMax.z >= 376.0f && tMin.z <= 630.0f) {
-        // 1. glados_stairs.mdl: spiral staircase (z=384 -> 510 in smooth 16u steps) + full circular catwalk deck (z=490..512)
+        // 1. glados_stairs.mdl (pos 9392,1168,468 yaw 270): spiral stairs & circular deck matching hull
         static const float s_gladosStairs[][6] = {
-            // Spiral steps (clockwise from (9216,1216) up to (9344,1376))
-            { 9190, 1200, 380,  9264, 1248, 400 },
-            { 9180, 1236, 380,  9256, 1272, 416 },
-            { 9180, 1260, 380,  9256, 1296, 432 },
-            { 9192, 1282, 380,  9268, 1318, 448 },
-            { 9212, 1300, 380,  9284, 1336, 464 },
-            { 9236, 1316, 380,  9308, 1352, 480 },
-            { 9264, 1330, 380,  9336, 1372, 496 },
-            { 9296, 1344, 380,  9368, 1396, 512 },
-            // Full airtight circular catwalk deck around GLaDOS (z=490..512, prevents cores slipping through!)
-            { 9328, 1304, 490,  9504, 1404, 512 },
-            { 9440, 1248, 490,  9568, 1376, 512 },
-            { 9456, 1088, 490,  9584, 1296, 512 },
-            { 9440, 1024, 490,  9568, 1152, 512 },
-            { 9248, 1016, 490,  9504, 1120, 512 },
-            { 9208, 1064, 490,  9312, 1216, 512 },
-            // 2. glados_bunker.mdl: east stairs (x=9664 -> 9472, y=1910..1992, z=384 -> 512) + upper button deck + front glass parapet!
-            { 9616, 1908, 380,  9668, 1994, 400 },
-            { 9584, 1908, 380,  9636, 1994, 416 },
-            { 9556, 1908, 380,  9604, 1994, 432 },
-            { 9532, 1908, 380,  9576, 1994, 448 },
-            { 9508, 1908, 380,  9552, 1994, 464 },
-            { 9484, 1908, 380,  9528, 1994, 480 },
-            { 9464, 1908, 380,  9504, 1994, 496 },
-            { 9120, 1632, 490,  9480, 1994, 512 },
-            { 9120, 1618, 508,  9480, 1644, 624 }, // Front bunker glass window & parapet wall (keeps cores from falling through glass!)
+            // Spiral steps (clockwise from (9216,1216) up to (9344,1376), z=384..512)
+            { 9188, 1196, 380,  9268, 1246, 400 },
+            { 9180, 1234, 380,  9260, 1272, 416 },
+            { 9180, 1260, 380,  9260, 1296, 432 },
+            { 9192, 1282, 380,  9272, 1318, 448 },
+            { 9210, 1300, 380,  9288, 1338, 464 },
+            { 9234, 1316, 380,  9312, 1356, 480 },
+            { 9260, 1330, 380,  9340, 1378, 496 },
+            { 9292, 1344, 380,  9372, 1400, 512 },
+            // Full airtight circular catwalk deck around GLaDOS (z=486..512, prevents cores & Chell slipping through!)
+            { 9320, 1300, 486,  9520, 1408, 512 },
+            { 9436, 1244, 486,  9582, 1380, 512 },
+            { 9452, 1084, 486,  9584, 1300, 512 },
+            { 9436, 1004, 486,  9576, 1156, 512 },
+            { 9236, 1004, 486,  9512, 1124, 512 },
+            { 9184, 1052, 486,  9316, 1216, 512 },
+            // 2. glados_bunker.mdl (pos 9265,1777,359 yaw 270 -> X=9119..9666, Y=1602..1985):
+            //    East stairs rising cleanly from floor z=384 up to upper button deck z=512 (no floating gaps!)
+            { 9620, 1882, 380,  9668, 1986, 400 },
+            { 9588, 1882, 380,  9638, 1986, 416 },
+            { 9558, 1882, 380,  9606, 1986, 432 },
+            { 9530, 1882, 380,  9578, 1986, 448 },
+            { 9504, 1882, 380,  9550, 1986, 464 },
+            { 9480, 1882, 380,  9526, 1986, 480 },
+            { 9458, 1882, 380,  9504, 1986, 496 },
+            // Upper button deck + solid parapet glass wall matching glados_bunker.mdl exactly
+            { 9118, 1602, 486,  9484, 1986, 512 },
+            { 9118, 1598, 504,  9484, 1626, 636 }, // Front glass window wall
+            { 9474, 1602, 504,  9496, 1886, 620 }, // East parapet wall guarding stairs drop-off
         };
         const int nSlabs = (int)(sizeof(s_gladosStairs) / sizeof(s_gladosStairs[0]));
         for (int si2 = 0; si2 < nSlabs; si2++) {
@@ -2530,9 +2607,8 @@ void entity_trace_brushes(Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, boo
             { 9184,  960, 1042,  9504, 1088, 1060 }, // South ring
             { 9440, 1056, 1042,  9600, 1376, 1060 }, // East ring
             { 9408,  928, 1042,  9632, 1088, 1060 }, // Ring-to-SE bridge
-            { 9504,  736, 1042,  9824,  960, 1062 }, // SE upper wing (Core #1 landing pad!)
-            { 8740,  820,  890,  9120, 1080,  914 }, // SW overhead pipes holding Core #2 (8924, 944, 930)!
-            { 8700,  880,  890,  9220, 1020,  914 }, // Connecting pipe run toward central column
+            { 9480,  704, 1042,  9848,  988, 1064 }, // SE upper wing (Core #1 landing pad!)
+            { 8780,  860,  888,  9080, 1020,  912 }, // SW overhead pipe directly under Core #2 (8924, 944, 930)!
         };
         const int nBal = (int)(sizeof(s_gladosBalcony) / sizeof(s_gladosBalcony[0]));
         for (int bi2 = 0; bi2 < nBal; bi2++) {
@@ -2835,6 +2911,8 @@ static void player_finish_respawn(void) {
     g_player.poisonTimer = 0.0f;
     g_player.poisonHurtTick = 0.0f;
     g_player.inPoison = false;
+    g_player.inFire = false;
+    g_player.fireTimer = 0.0f;
     g_player.health = 100.0f;
     g_player.hurtTimer = 10.0f;
     g_player.hurtFlash = 0.0f;
@@ -2863,7 +2941,12 @@ static void tip_turret(Entity* e, Vec3 pushVel) {
     if (!e || e->kind != ENT_TURRET || e->tipped) return;
     e->tipped = true;
     e->turretAlerted = false;
+    e->turretSeesPl = false;
     e->hasLaser = false;
+    e->turretState = 6; // TIPPED_PANIC: thrashing wildly & shooting erratically before shutdown!
+    e->turretPose = 2;
+    e->turretStateTimer = 1.65f;
+    e->timer = 0.08f;
     e->sleeping = false;
     e->sleepTimer = 0.0f;
     e->onGround = false;
@@ -2871,7 +2954,7 @@ static void tip_turret(Entity* e, Vec3 pushVel) {
     e->angles.z = 84.0f;
     e->halfExt = v3(16.0f, 16.0f, 14.0f);
     e->bboxCenter = v3(0.0f, 0.0f, 14.0f);
-    sound_play(SND_TURRET_TIP, 0.85f);
+    sound_play_3d(pick_turret_vo(SND_TURRET_VO_TIPPED1, 2), 0.90f, e->origin, 900.0f);
     entity_fire_output(e, "OnTipped");
 }
 
@@ -2900,26 +2983,39 @@ static bool ray_hits_aabb_t(Vec3 orig, Vec3 dir, float maxDist, Vec3 mn, Vec3 mx
     return false;
 }
 
-// Returns closest hit distance < maxDist against any visible cube or turret (held or placed), else maxDist
-static float ray_hit_phys_prop_dist(Vec3 orig, Vec3 dir, float maxDist, int ignoreEntIdx) {
+// Returns closest hit distance < maxDist against any visible cube or turret (held or placed), else maxDist.
+// Turrets are slim & open-legged so they only give partial narrow-core cover compared to solid cubes!
+static float ray_hit_phys_prop_ex(Vec3 orig, Vec3 dir, float maxDist, int ignoreEntIdx, int* outHitEnt) {
     float bestT = maxDist;
+    int hitIdx = -1;
     for (int pi = 0; pi < s_physEntCount; pi++) {
         int idx = s_physEntIdx[pi];
         if (idx == ignoreEntIdx) continue;
         const Entity* pe = &g_ents[idx];
         if (!pe->used || pe->isTemplate || !pe->visible) continue;
-        Vec3 sc = v3_add(pe->origin, pe->bboxCenter);
-        float p = pe->held ? 4.0f : 2.0f;
-        Vec3 sPad = v3_add(pe->halfExt, v3(p, p, p));
+        Vec3 sc, sPad;
+        if (pe->kind == ENT_TURRET) {
+            sc = pe->tipped ? v3_add(pe->origin, pe->bboxCenter) : v3_add(pe->origin, v3(0.0f, 0.0f, 34.0f));
+            sPad = pe->held ? v3(8.0f, 8.0f, 15.0f) : v3(9.0f, 9.0f, 20.0f);
+        } else {
+            sc = v3_add(pe->origin, pe->bboxCenter);
+            float p = pe->held ? 4.0f : 2.0f;
+            sPad = v3_add(pe->halfExt, v3(p, p, p));
+        }
         float hitT = bestT;
         if (ray_hits_aabb_t(orig, dir, bestT, v3_sub(sc, sPad), v3_add(sc, sPad), &hitT)) {
-            if (hitT < bestT) bestT = hitT;
+            if (hitT < bestT) { bestT = hitT; hitIdx = idx; }
         }
     }
+    if (outHitEnt) *outHitEnt = hitIdx;
     return bestT;
 }
 
-void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, bool crouchHeld, bool usePressed) {
+static float ray_hit_phys_prop_dist(Vec3 orig, Vec3 dir, float maxDist, int ignoreEntIdx) {
+    return ray_hit_phys_prop_ex(orig, dir, maxDist, ignoreEntIdx, NULL);
+}
+
+void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, bool crouchHeld, bool usePressed, bool throwPressed) {
     g_playTimeSec += dt;
     if (g_player.hudMsgTimer > 0.0f) g_player.hudMsgTimer -= dt;
     if (g_player.gunRecoil > 0.0f) g_player.gunRecoil = fmaxf(0.0f, g_player.gunRecoil - dt * 5.0f);
@@ -2998,7 +3094,7 @@ void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, b
             g_player.vel.y += wishDir.y * acc;
         }
         if (jumpPressed) {
-            g_player.vel.z = 265.0f;
+            g_player.vel.z = 218.0f; // authentic Portal 1 jump height (~39.6u)
             g_player.onGround = false;
         }
     } else {
@@ -3045,10 +3141,10 @@ void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, b
             }
             if (!c->motionDisabled) {
                 c->origin.x -= sgn * ox * 0.65f;
-                c->vel.x = -sgn * fmaxf(120.0f, fabsf(g_player.vel.x) * 1.15f);
+                c->vel.x = -sgn * fmaxf(95.0f, fabsf(g_player.vel.x) * 1.05f);
                 c->sleeping = false;
                 c->sleepTimer = 0.0f;
-                if (c->kind == ENT_TURRET && !c->tipped) tip_turret(c, v3(-sgn * 90.0f, 0.0f, 45.0f));
+                // Walking gently into a turret slides it instead of killing it (authentic Portal 1!)
             }
         } else {
             float sgn = (g_player.pos.y >= cc.y) ? 1.0f : -1.0f;
@@ -3057,10 +3153,9 @@ void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, b
             }
             if (!c->motionDisabled) {
                 c->origin.y -= sgn * oy * 0.65f;
-                c->vel.y = -sgn * fmaxf(120.0f, fabsf(g_player.vel.y) * 1.15f);
+                c->vel.y = -sgn * fmaxf(95.0f, fabsf(g_player.vel.y) * 1.05f);
                 c->sleeping = false;
                 c->sleepTimer = 0.0f;
-                if (c->kind == ENT_TURRET && !c->tipped) tip_turret(c, v3(0.0f, -sgn * 90.0f, 45.0f));
             }
         }
     }
@@ -3099,24 +3194,53 @@ void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, b
         }
     }
 
-    // Use / Grab / Drop physics cube (including THROUGH PORTALS!), press button, or FLUSH TOILET!
-    if (usePressed) {
+    // Use / Grab / Drop / Throw physics cube (including THROUGH PORTALS!), press button, or FLUSH TOILET!
+    // Separating throwPressed from usePressed guarantees throwing can NEVER re-grab in the same or next frame!
+    if ((g_player.heldEnt >= 0 && (usePressed || throwPressed)) || (g_player.heldEnt < 0 && usePressed)) {
         if (g_player.heldEnt >= 0) {
             Entity* he = &g_ents[g_player.heldEnt];
+            bool doThrow = throwPressed;
+            Vec3 eye = player_eye_pos();
+            Vec3 fwd;
+            angles_to_basis(g_player.pitch, g_player.yaw, 0.0f, &fwd, NULL, NULL);
+            // Safely trace held prop clear of walls/floors BEFORE releasing so it never spawns inside geometry
+            // or drops into the void/disappears!
+            Vec3 cNow = v3_add(he->origin, he->bboxCenter);
+            TraceResult relTr = map_trace_box(eye, cNow, v3(12, 12, 12), MASK_SOLID, true);
+            if (relTr.startSolid || relTr.fraction < 0.96f) {
+                he->origin = v3_sub(relTr.endpos, he->bboxCenter);
+            }
             he->held = false;
             he->sleeping = false;
             he->sleepTimer = 0.0f;
             he->onGround = false;
-            he->vel = g_player.vel;
+            if (doThrow) {
+                he->vel = v3_add(g_player.vel, v3_add(v3_mul(fwd, 320.0f), v3(0.0f, 0.0f, 45.0f)));
+                sound_play(SND_PICKUP, 0.65f);
+            } else {
+                he->vel = g_player.vel;
+                sound_play(SND_DROP, 0.75f);
+            }
             entity_fire_output(he, "OnPhysGunDrop");
             if (he->kind == ENT_TURRET) {
-                if (!he->tipped) tip_turret(he, v3(0, 0, 0));
-                else he->angles.z = 84.0f;
+                he->cluster = (int16_t)map_point_cluster(v3_add(he->origin, v3(0.0f, 0.0f, 24.0f)));
+                if (doThrow && !he->tipped) {
+                    tip_turret(he, v3(0, 0, 20.0f));
+                } else if (!he->tipped) {
+                    // Setting a turret down gently keeps it upright & alive (Portal 1 authentic!)
+                    he->angles.x = 0.0f;
+                    he->angles.z = 0.0f;
+                    he->baseAngles.y = he->angles.y;
+                    he->turretState = 0; // IDLE -> re-acquires naturally
+                    he->turretPose = 0;
+                    he->turretStateTimer = 0.35f;
+                } else {
+                    he->angles.z = 84.0f;
+                }
             } else if (he->kind == ENT_PROP_PHYSICS && !he->isCube && he->model) {
                 update_phys_prop_bounds(he);
             }
             g_player.heldEnt = -1;
-            sound_play(SND_DROP, 0.75f);
         } else {
             Vec3 eye = player_eye_pos();
             Vec3 fwd;
@@ -3165,11 +3289,24 @@ void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, b
                     entity_fire_output(e, "OnPlayerPickup");
                     entity_fire_output(e, "OnPhysGunPickup");
                     if (e->kind == ENT_TURRET) {
+                        e->cluster = -1; // Never PVS-culled while carried!
                         e->turretAlerted = false;
                         e->turretSeesPl = false;
-                        e->hasLaser = false;
                         e->angles.x = 0.0f;
                         e->angles.z = 0.0f;
+                        if (!e->tipped) {
+                            e->turretState = 5; // PICKED_UP
+                            e->turretPose = 4;  // @carry_pose
+                            e->turretStateTimer = 0.25f;
+                            sound_play_3d(pick_turret_vo(SND_TURRET_VO_PICKUP1, 3), 0.90f, e->origin, 1150.0f);
+                        }
+                    } else if (e->isGladosCore && e->coreType >= 0 && e->coreType <= 2 && !sound_voice_active()) {
+                        // Play authentic Valve personality core dialogue when picking up Curiosity / Anger / Cake!
+                        static const char* s_corePrefix[3] = { "core_curious_", "core_anger_", "core_cake_" };
+                        char vname[32];
+                        int n = (s_coreVoIdx[e->coreType]++ % 5) + 1;
+                        snprintf(vname, sizeof(vname), "%s%d", s_corePrefix[e->coreType], n);
+                        sound_play_voice(vname);
                     }
                 }
             }
@@ -3212,7 +3349,8 @@ static bool carry_riders_on_moving_brush(Entity* e, Vec3 oldOrigin, Vec3 newOrig
                           g_player.pos.y + pExt.y >= newMn.y && g_player.pos.y - pExt.y <= newMx.y &&
                           feetZ < newMx.z && (g_player.pos.z + pExt.z) > newMn.z && feetZ >= oldMx.z - 32.0f);
         bool descendPop = (!ridingTop && !scoopedUp && delta.z < 0.0f && xyOver &&
-                           e->kind == ENT_FUNC_DOOR && feetZ < newMx.z && feetZ >= newMn.z - 12.0f);
+                           (e->kind == ENT_FUNC_DOOR || e->kind == ENT_FUNC_TRACKTRAIN) &&
+                           feetZ < newMx.z + 14.0f && feetZ >= newMn.z - 12.0f);
         if (descendPop) {
             g_player.pos.z = newMx.z + pExt.z + 0.5f;
             if (g_player.vel.z < 0.0f) g_player.vel.z = 0.0f;
@@ -3498,6 +3636,7 @@ void entity_update(float dt) {
     bool anyElevMoving = false;
     float bestElevDist = 1e9f;
     bool touchingPoison = false;
+    bool touchingFire = false;
 
     for (int i = 0; i < g_entCount; i++) {
         Entity* e = &g_ents[i];
@@ -3545,6 +3684,14 @@ void entity_update(float dt) {
                 if (reachedEnd && !blockedByRider) {
                     entity_fire_output(e, e->progress > 0.5f ? "OnFullyOpen" : "OnFullyClosed");
                     if (e->progress > 0.5f && e->waitTime > 0.0f) e->timer = e->waitTime;
+                }
+                // Chamber 11: once door_launcher_room opens, disable trigger_unstuck_rm6 so the ending never plays "trapped"!
+                if (e->progress > 0.35f && stricmp_p3(e->targetname, "door_launcher_room") == 0) {
+                    for (int ti = 0; ti < g_entCount; ti++) {
+                        if (g_ents[ti].used && stricmp_p3(g_ents[ti].targetname, "trigger_unstuck_rm6") == 0) {
+                            g_ents[ti].enabled = false;
+                        }
+                    }
                 }
             } else if (e->progress > 0.5f && e->timer > 0.0f) {
                 e->timer -= dt;
@@ -3886,18 +4033,29 @@ void entity_update(float dt) {
                 e->angles.y += dy * clampf(dt * 4.0f, 0.0f, 1.0f);
                 e->angles.x += (clampf(wantP, -45.0f, 55.0f) - e->angles.x) * clampf(dt * 4.0f, 0.0f, 1.0f);
             }
-            // Detach camera into a falling physics prop if a portal is placed under/behind it!
-            for (int p = 0; p < 2; p++) {
-                if (g_portals[p].active && v3_dist(g_portals[p].center, e->origin) < 46.0f) {
-                    e->kind = ENT_PROP_PHYSICS;
-                    e->solid = true;
-                    e->sleeping = false;
-                    e->onGround = false;
-                    e->vel = v3_mul(g_portals[p].normal, 95.0f);
-                    sound_play(SND_ENERGY_BOUNCE, 0.8f);
-                    entity_fire_output(e, "OnDetached");
-                    rebuild_fast_indices();
-                    break;
+            // Detach camera into a falling physics prop ONLY if BOTH portals are active under/behind it!
+            if (portal_both_active()) {
+                for (int p = 0; p < 2; p++) {
+                    if (g_portals[p].active && v3_dist(g_portals[p].center, e->origin) < 46.0f) {
+                        e->kind = ENT_PROP_PHYSICS;
+                        e->solid = true;
+                        e->sleeping = false;
+                        e->onGround = false;
+                        e->vel = v3_mul(g_portals[p].normal, 95.0f);
+                        // Immediately fit physics halfExt/bboxCenter to camera mesh so its head never sinks through floor!
+                        update_phys_prop_bounds(e);
+                        sound_play_3d(SND_ENERGY_BOUNCE, 0.8f, e->origin, 750.0f);
+                        // Play one of Valve's 5 real GLaDOS "camera destroyed" voice lines!
+                        if (!sound_voice_active()) {
+                            char camVo[32];
+                            snprintf(camVo, sizeof(camVo), "cam_destroyed_%d", (s_camDestroyCount++ % 5) + 1);
+                            sound_play_voice(camVo);
+                        }
+                        entity_fire_output(e, "OnDestruct");
+                        entity_fire_output(e, "OnDetached");
+                        rebuild_fast_indices();
+                        break;
+                    }
                 }
             }
         } else if (e->kind == ENT_WEAPON_PORTALGUN && e->visible) {
@@ -3948,7 +4106,54 @@ void entity_update(float dt) {
                     e->angles.x = 0.0f;
                     e->angles.z = 0.0f;
                 }
+                Vec3 prevHeldOrig = e->origin;
                 e->origin = v3_add(e->origin, v3_mul(v3_sub(targetPos, e->origin), clampf(dt * 18.0f, 0.0f, 1.0f)));
+                // Held prop <-> free prop collision: push other cubes/cameras/turrets smoothly out of the way,
+                // and block moving straight through stationary/pinned props!
+                Vec3 hCtr = v3_add(e->origin, e->bboxCenter);
+                Vec3 hVel = v3_mul(v3_sub(e->origin, prevHeldOrig), dt > 1e-4f ? (1.0f / dt) : 0.0f);
+                float hSpd = v3_len(hVel);
+                for (int pi = 0; pi < s_physEntCount; pi++) {
+                    int k = s_physEntIdx[pi];
+                    if (k == i) continue;
+                    Entity* o = &g_ents[k];
+                    if (!o->used || o->isTemplate || !o->visible || !o->solid || o->held) continue;
+                    Vec3 oc = v3_add(o->origin, o->bboxCenter);
+                    float ox = (e->halfExt.x + o->halfExt.x) - fabsf(hCtr.x - oc.x);
+                    if (ox <= 0.0f) continue;
+                    float oy = (e->halfExt.y + o->halfExt.y) - fabsf(hCtr.y - oc.y);
+                    if (oy <= 0.0f) continue;
+                    float oz = (e->halfExt.z + o->halfExt.z) - fabsf(hCtr.z - oc.z);
+                    if (oz <= 0.0f) continue;
+                    o->sleeping = false;
+                    o->sleepTimer = 0.0f;
+                    if (o->motionDisabled) {
+                        // Cannot shove a frozen prop: push the held prop back outside it!
+                        if (ox <= oy && ox <= oz) e->origin.x += (hCtr.x >= oc.x ? ox : -ox);
+                        else if (oy <= oz)        e->origin.y += (hCtr.y >= oc.y ? oy : -oy);
+                        else                      e->origin.z += (hCtr.z >= oc.z ? oz : -oz);
+                    } else {
+                        if (ox <= oy && ox <= oz) {
+                            float sgn = (oc.x >= hCtr.x) ? 1.0f : -1.0f;
+                            o->origin.x += sgn * ox * 0.85f;
+                            o->vel.x += sgn * fminf(140.0f, hSpd * 0.6f + 25.0f);
+                            e->origin.x -= sgn * ox * 0.15f;
+                        } else if (oy <= oz) {
+                            float sgn = (oc.y >= hCtr.y) ? 1.0f : -1.0f;
+                            o->origin.y += sgn * oy * 0.85f;
+                            o->vel.y += sgn * fminf(140.0f, hSpd * 0.6f + 25.0f);
+                            e->origin.y -= sgn * oy * 0.15f;
+                        } else {
+                            float sgn = (oc.z >= hCtr.z) ? 1.0f : -1.0f;
+                            o->origin.z += sgn * oz;
+                            if (sgn > 0.0f && o->vel.z < 0.0f) o->vel.z = 0.0f;
+                        }
+                        if (o->kind == ENT_TURRET && !o->tipped && hSpd > 145.0f) {
+                            tip_turret(o, v3(hVel.x * 0.45f, hVel.y * 0.45f, 55.0f));
+                        }
+                    }
+                    hCtr = v3_add(e->origin, e->bboxCenter);
+                }
                 e->vel = v3(0, 0, 0);
                 e->sleeping = false;
                 e->sleepTimer = 0.0f;
@@ -3965,13 +4170,14 @@ void entity_update(float dt) {
                 bool portaled = portal_check_teleport(prev, &center, &e->vel, NULL, NULL, false);
                 e->origin = v3_sub(center, e->bboxCenter);
                 if (e->kind == ENT_TURRET && !e->tipped) {
+                    e->cluster = (int16_t)map_point_cluster(v3_add(e->origin, v3(0.0f, 0.0f, 24.0f)));
                     // Dropping a turret through a portal or off a ledge disables & tips it over!
                     if (portaled || (!e->onGround && e->vel.z < -115.0f)) {
                         tip_turret(e, v3(0, 0, 0));
                     }
                 }
-                // Falling/thrown physics cubes & turrets knock over upright sentry turrets on impact!
-                if (v3_len2(e->vel) > 35.0f * 35.0f) {
+                // Falling/thrown physics cubes & turrets knock over upright sentry turrets on FAST impact!
+                if (v3_len2(e->vel) > 105.0f * 105.0f) {
                     for (int tj = 0; tj < s_physEntCount; tj++) {
                         int tk = s_physEntIdx[tj];
                         if (tk == i) continue;
@@ -3993,96 +4199,266 @@ void entity_update(float dt) {
                     e->sleepTimer = 0.0f;
                 }
             }
-            // Active upright Aperture Floor Turret AI (staggered 10-15 Hz raycasts so Ch 16/18/E1/E2 stay 60fps!)
+            // Authentic Valve Portal 1 Sentry Turret State Machine:
+            // 0=IDLE, 1=DEPLOYING, 2=FIRING, 3=SEARCHING, 4=RETRACTING, 5=PICKED_UP, 6=TIPPED_PANIC, 7=DEAD
             if (e->kind == ENT_TURRET) {
-                if (e->enabled && !e->tipped && !e->held) {
-                    Vec3 tEye = v3_add(e->origin, v3(0.0f, 0.0f, 41.0f));
+                static uint32_t s_turRng = 0x1A2B3C4Du;
+                if (e->turretVoCooldown > 0.0f) e->turretVoCooldown -= dt;
+                Vec3 tEye = v3_add(e->origin, v3(0.0f, 0.0f, 41.0f));
+
+                if (!e->enabled) {
+                    e->hasLaser = false;
+                    e->turretAlerted = false;
+                    e->turretSeesPl = false;
+                    e->turretState = 7;
+                    e->turretPose = 0;
+                    e->skin = 1;
+                } else if (e->tipped) {
+                    if (e->turretState == 6) {
+                        // TIPPED_PANIC: thrash wildly & shoot erratic bursts for 1.65s before shutting down!
+                        e->turretStateTimer -= dt;
+                        e->angles.y += sinf(e->turretStateTimer * 28.0f) * 260.0f * dt;
+                        e->angles.z = 84.0f;
+                        e->turretPose = 2;
+                        e->timer -= dt;
+                        Vec3 panicFwd;
+                        angles_to_basis(0.0f, e->angles.y, 0.0f, &panicFwd, NULL, NULL);
+                        Vec3 tMid = v3_add(e->origin, v3(0.0f, 0.0f, 14.0f));
+                        TraceResult ltr = map_trace_ray(tMid, v3_add(tMid, v3_mul(panicFwd, 650.0f)), MASK_SHOT_PORTAL);
+                        e->laserEnd = ltr.endpos;
+                        e->hasLaser = true;
+                        if (e->timer <= 0.0f) {
+                            e->timer = 0.11f;
+                            e->turretPose = 3;
+                            sound_play_3d(pick_turret_vo(SND_TURRET_SHOOT1, 3), 0.85f, e->origin, 1450.0f);
+                            // Erratic panic bullets can hit & knock over OTHER upright turrets!
+                            for (int tj = 0; tj < s_physEntCount; tj++) {
+                                int tk = s_physEntIdx[tj];
+                                if (tk == i) continue;
+                                Entity* ot = &g_ents[tk];
+                                if (!ot->used || ot->isTemplate || ot->kind != ENT_TURRET || ot->tipped || ot->held) continue;
+                                Vec3 oc = v3_add(ot->origin, ot->bboxCenter);
+                                float hitT = 0.0f;
+                                if (ray_hits_aabb_t(tMid, panicFwd, ltr.fraction * 650.0f,
+                                                    v3_sub(oc, ot->halfExt), v3_add(oc, ot->halfExt), &hitT)) {
+                                    tip_turret(ot, v3_mul(panicFwd, 110.0f));
+                                    break;
+                                }
+                            }
+                        }
+                        if (e->turretStateTimer <= 0.0f) {
+                            e->turretState = 7; // DEAD
+                            e->hasLaser = false;
+                            e->skin = 1; // turret_01_inactive!
+                            e->turretPose = 0;
+                            sound_play_3d(SND_TURRET_DIE, 0.90f, e->origin, 1200.0f);
+                            sound_play_3d(pick_turret_vo(SND_TURRET_VO_DISABLED1, 3), 0.90f, e->origin, 1200.0f);
+                        }
+                    } else {
+                        e->turretState = 7;
+                        e->hasLaser = false;
+                        e->skin = 1;
+                        e->turretPose = 0;
+                    }
+                } else if (e->held) {
+                    // PICKED_UP: open wings, scan laser straight ahead (throttled to ~16 Hz for smooth FPS)
+                    e->turretState = 5;
+                    e->turretPose = 4; // @carry_pose
+                    e->turretLaserTimer -= dt;
+                    if (!e->hasLaser || e->turretLaserTimer <= 0.0f) {
+                        e->turretLaserTimer = 0.06f;
+                        Vec3 tFwd;
+                        angles_to_basis(g_player.pitch * 0.4f, e->angles.y, 0.0f, &tFwd, NULL, NULL);
+                        TraceResult ltr = map_trace_ray(tEye, v3_add(tEye, v3_mul(tFwd, 600.0f)), MASK_SHOT_PORTAL);
+                        e->laserEnd = ltr.endpos;
+                        e->hasLaser = true;
+                    }
+                } else {
                     Vec3 toPl = v3_sub(g_player.pos, tEye);
                     float dist2 = v3_len2(toPl);
                     if (dist2 < 1200.0f * 1200.0f) {
                         e->turretScanTimer -= dt;
                         e->turretLaserTimer -= dt;
                         if (e->turretScanTimer <= 0.0f) {
-                            e->turretScanTimer = e->turretAlerted ? 0.065f : 0.10f;
+                            e->turretScanTimer = (e->turretState == 2) ? 0.07f : 0.12f;
                             bool sees = false;
                             if (dist2 > 64.0f && dist2 < 950.0f * 950.0f) {
                                 float dist = sqrtf(dist2);
                                 Vec3 dirToPl = v3_mul(toPl, 1.0f / dist);
                                 Vec3 baseFwd;
                                 angles_to_basis(0.0f, e->baseAngles.y, 0.0f, &baseFwd, NULL, NULL);
-                                if (v3_dot(baseFwd, dirToPl) > 0.45f && fabsf(dirToPl.z) < 0.35f) {
-                                    // MASK_SHOT_PORTAL passes through metal grates / chainlink nets just like PC Portal 1!
+                                if (v3_dot(baseFwd, dirToPl) > 0.42f && fabsf(dirToPl.z) < 0.40f) {
                                     TraceResult los = map_trace_ray(tEye, g_player.pos, MASK_SHOT_PORTAL);
                                     if (los.fraction > 0.92f) {
-                                        // Cubes and other turrets (held OR sitting on the floor!) block turret sightlines & bullets
-                                        bool shielded = (ray_hit_phys_prop_dist(tEye, dirToPl, dist, i) < dist - 2.0f);
-                                        if (!shielded) sees = true;
+                                        int shieldEnt = -1;
+                                        float shieldD = ray_hit_phys_prop_ex(tEye, dirToPl, dist, i, &shieldEnt);
+                                        if (shieldD >= dist - 2.0f) {
+                                            sees = true;
+                                        } else if (shieldEnt >= 0 && g_ents[shieldEnt].kind == ENT_TURRET) {
+                                            // Turrets are slim/open-legged: check lower-body & side shoulder!
+                                            Vec3 tRight;
+                                            angles_to_basis(0.0f, g_player.yaw, 0.0f, NULL, &tRight, NULL);
+                                            Vec3 altPts[2] = {
+                                                v3(g_player.pos.x, g_player.pos.y, g_player.pos.z - 16.0f),
+                                                v3_add(g_player.pos, v3_mul(tRight, 11.0f))
+                                            };
+                                            for (int ap = 0; ap < 2; ap++) {
+                                                Vec3 ad = v3_sub(altPts[ap], tEye);
+                                                float alen = v3_len(ad);
+                                                if (alen > 8.0f) {
+                                                    Vec3 adn = v3_mul(ad, 1.0f / alen);
+                                                    int s2 = -1;
+                                                    if (ray_hit_phys_prop_ex(tEye, adn, alen, i, &s2) >= alen - 2.0f) {
+                                                        sees = true;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                             e->turretSeesPl = sees;
                         }
 
-                        if (e->turretSeesPl) {
-                            e->laserEnd = g_player.pos;
-                            e->hasLaser = true;
-                            float targetYaw = atan2f(toPl.y, toPl.x) * P3_RAD2DEG;
-                            float dy = targetYaw - e->baseAngles.y;
-                            while (dy > 180.0f) dy -= 360.0f;
-                            while (dy < -180.0f) dy += 360.0f;
-                            dy = clampf(dy, -50.0f, 50.0f);
-                            float wantYaw = e->baseAngles.y + dy;
-                            float dCur = wantYaw - e->angles.y;
-                            while (dCur > 180.0f) dCur -= 360.0f;
-                            while (dCur < -180.0f) dCur += 360.0f;
-                            e->angles.y += dCur * clampf(dt * 8.0f, 0.0f, 1.0f);
-
-                            if (!e->turretAlerted) {
-                                e->turretAlerted = true;
-                                e->timer = 0.40f; // brief Portal 1 target-lock window before first shot
-                                sound_play(SND_TURRET_PING, 0.78f);
+                        if (e->turretState == 0) { // IDLE
+                            e->turretPose = 0;
+                            e->turretAlerted = false;
+                            if (e->turretSeesPl) {
+                                e->turretState = 1; // DEPLOYING
+                                e->turretStateTimer = 0.55f;
+                                e->turretPose = 1;
+                                sound_play_3d(SND_TURRET_DEPLOY, 0.85f, e->origin, 1200.0f);
+                                sound_play_3d(SND_TURRET_PING, 0.85f, e->origin, 1200.0f);
+                                if (e->turretVoCooldown <= 0.0f) {
+                                    sound_play_3d(pick_turret_vo(SND_TURRET_VO_ACTIVE1, 3), 0.95f, e->origin, 1250.0f);
+                                    e->turretVoCooldown = 3.5f;
+                                }
+                            }
+                        } else if (e->turretState == 1) { // DEPLOYING
+                            e->turretStateTimer -= dt;
+                            e->turretPose = (e->turretStateTimer > 0.25f) ? 1 : 2;
+                            if (e->turretStateTimer <= 0.0f) {
+                                e->turretState = e->turretSeesPl ? 2 : 3;
+                                e->turretStateTimer = 2.4f;
+                                e->timer = 0.06f;
+                            }
+                        } else if (e->turretState == 2) { // FIRING
+                            e->turretAlerted = true;
+                            if (!e->turretSeesPl) {
+                                e->turretState = 3; // SEARCHING
+                                e->turretStateTimer = 2.6f;
+                                e->turretAlerted = false;
+                                if (e->turretVoCooldown <= 0.0f) {
+                                    sound_play_3d(pick_turret_vo(SND_TURRET_VO_SEARCH1, 3), 0.88f, e->origin, 1200.0f);
+                                    e->turretVoCooldown = 3.8f;
+                                }
                             } else {
+                                float dist = sqrtf(dist2);
+                                float targetYaw = atan2f(toPl.y, toPl.x) * P3_RAD2DEG;
+                                float dy = targetYaw - e->baseAngles.y;
+                                while (dy > 180.0f) dy -= 360.0f;
+                                while (dy < -180.0f) dy += 360.0f;
+                                dy = clampf(dy, -52.0f, 52.0f);
+                                float wantYaw = e->baseAngles.y + dy;
+                                float dCur = wantYaw - e->angles.y;
+                                while (dCur > 180.0f) dCur -= 360.0f;
+                                while (dCur < -180.0f) dCur += 360.0f;
+                                e->angles.y += dCur * clampf(dt * 8.5f, 0.0f, 1.0f);
+                                e->laserEnd = g_player.pos;
+                                e->hasLaser = true;
                                 e->timer -= dt;
+                                e->turretPose = (e->timer > 0.045f) ? 3 : 2; // recoil pulse on @fire!
                                 if (e->timer <= 0.0f) {
-                                    e->timer = 0.16f;
-                                    sound_play(SND_TURRET_FIRE, 0.65f);
-                                    g_player.health -= 11.0f;
-                                    g_player.hurtTimer = 0.0f;
-                                    g_player.hurtFlash = 1.0f;
-                                    if (g_player.health <= 0.0f) {
-                                        e->turretSeesPl = false;
-                                        e->turretAlerted = false;
-                                        player_respawn_at_checkpoint("TERMINATED BY SENTRY TURRET", false);
+                                    e->timer = 0.092f; // ~11 rounds/sec twin-barrel Portal 1 burst!
+                                    sound_play_3d(pick_turret_vo(SND_TURRET_SHOOT1, 3), 0.95f, e->origin, 1650.0f);
+                                    // Authentic bullet dispersion (±4.5 deg) & range/health-scaled damage
+                                    s_turRng = s_turRng * 1664525u + 1013904223u;
+                                    float spread = ((float)(int32_t)(s_turRng >> 16) / 32768.0f - 1.0f);
+                                    float hitChance = clampf(0.88f - (dist / 1200.0f) * 0.42f, 0.35f, 0.88f);
+                                    // Partial turret cover: bullets still graze around a held/standing turret!
+                                    int cEnt = -1;
+                                    Vec3 dirToPl = v3_mul(toPl, 1.0f / dist);
+                                    if (ray_hit_phys_prop_ex(tEye, dirToPl, dist, i, &cEnt) < dist - 2.0f &&
+                                        cEnt >= 0 && g_ents[cEnt].kind == ENT_TURRET) {
+                                        Entity* sh = &g_ents[cEnt];
+                                        hitChance *= 0.65f;
+                                        sh->angles.y += spread * 8.0f;
+                                        if (!sh->held && !sh->tipped) {
+                                            sh->counterVal++;
+                                            if (sh->counterVal >= 4) {
+                                                tip_turret(sh, v3_mul(dirToPl, 95.0f));
+                                            }
+                                        }
+                                    }
+                                    s_turRng = s_turRng * 1664525u + 1013904223u;
+                                    float roll01 = (float)(s_turRng >> 16) / 65536.0f;
+                                    if (roll01 <= hitChance) {
+                                        float baseDmg = (dist < 180.0f) ? 5.2f : ((dist < 560.0f) ? 3.2f : 1.7f);
+                                        if (g_player.health < 30.0f) baseDmg *= 0.82f; // gentle Portal 1 mercy scaling near low HP
+                                        g_player.health -= baseDmg + fabsf(spread) * 0.6f;
+                                        g_player.hurtTimer = 0.0f;
+                                        g_player.hurtFlash = 0.85f;
+                                        if (g_player.health <= 0.0f) {
+                                            e->turretSeesPl = false;
+                                            e->turretAlerted = false;
+                                            e->turretState = 3;
+                                            player_respawn_at_checkpoint("", false);
+                                        }
                                     }
                                 }
                             }
-                        } else {
-                            e->turretAlerted = false;
+                        } else if (e->turretState == 3) { // SEARCHING
+                            e->turretPose = 2;
+                            e->turretStateTimer -= dt;
+                            e->angles.y = e->baseAngles.y + sinf(e->turretStateTimer * 2.8f) * 34.0f;
+                            if (e->turretSeesPl) {
+                                e->turretState = 2;
+                                e->timer = 0.08f;
+                                sound_play_3d(SND_TURRET_PING, 0.82f, e->origin, 1200.0f);
+                            } else if (e->turretStateTimer <= 0.0f) {
+                                e->turretState = 4; // RETRACTING
+                                e->turretStateTimer = 0.60f;
+                                sound_play_3d(SND_TURRET_RETRACT, 0.80f, e->origin, 1200.0f);
+                                if (e->turretVoCooldown <= 0.0f) {
+                                    sound_play_3d(pick_turret_vo(SND_TURRET_VO_RETIRE1, 2), 0.88f, e->origin, 1200.0f);
+                                    e->turretVoCooldown = 4.0f;
+                                }
+                            }
+                        } else if (e->turretState == 4) { // RETRACTING
+                            e->turretStateTimer -= dt;
+                            e->turretPose = (e->turretStateTimer > 0.30f) ? 1 : 0;
                             float dBack = e->baseAngles.y - e->angles.y;
                             while (dBack > 180.0f) dBack -= 360.0f;
                             while (dBack < -180.0f) dBack += 360.0f;
-                            bool yawMoved = fabsf(dBack) > 0.5f;
-                            if (yawMoved) e->angles.y += dBack * clampf(dt * 3.0f, 0.0f, 1.0f);
-                            if (!e->hasLaser || e->turretLaserTimer <= 0.0f || yawMoved) {
-                                e->turretLaserTimer = 0.25f;
-                                Vec3 tFwd;
-                                angles_to_basis(0.0f, e->angles.y, 0.0f, &tFwd, NULL, NULL);
-                                TraceResult ltr = map_trace_ray(tEye, v3_add(tEye, v3_mul(tFwd, 950.0f)), MASK_SHOT_PORTAL);
-                                float wallD = ltr.fraction * 950.0f;
-                                float propD = ray_hit_phys_prop_dist(tEye, tFwd, wallD, i);
-                                e->laserEnd = (propD < wallD) ? v3_add(tEye, v3_mul(tFwd, propD)) : ltr.endpos;
-                                e->hasLaser = true;
+                            e->angles.y += dBack * clampf(dt * 5.0f, 0.0f, 1.0f);
+                            if (e->turretSeesPl) {
+                                e->turretState = 1;
+                                e->turretStateTimer = 0.45f;
+                                sound_play_3d(SND_TURRET_DEPLOY, 0.82f, e->origin, 1200.0f);
+                            } else if (e->turretStateTimer <= 0.0f) {
+                                e->turretState = 0; // IDLE
+                                e->turretPose = 0;
                             }
+                        }
+
+                        if (e->turretState != 2 && (!e->hasLaser || e->turretLaserTimer <= 0.0f)) {
+                            e->turretLaserTimer = (e->turretState == 3) ? 0.08f : 0.22f;
+                            Vec3 tFwd;
+                            angles_to_basis(0.0f, e->angles.y, 0.0f, &tFwd, NULL, NULL);
+                            TraceResult ltr = map_trace_ray(tEye, v3_add(tEye, v3_mul(tFwd, 950.0f)), MASK_SHOT_PORTAL);
+                            float wallD = ltr.fraction * 950.0f;
+                            float propD = ray_hit_phys_prop_dist(tEye, tFwd, wallD, i);
+                            e->laserEnd = (propD < wallD) ? v3_add(tEye, v3_mul(tFwd, propD)) : ltr.endpos;
+                            e->hasLaser = true;
                         }
                     } else {
                         e->hasLaser = false;
                         e->turretSeesPl = false;
                         e->turretAlerted = false;
+                        e->turretState = 0;
+                        e->turretPose = 0;
                     }
-                } else {
-                    e->hasLaser = false;
-                    e->turretSeesPl = false;
-                    e->turretAlerted = false;
                 }
             }
         } else if (e->kind == ENT_TRIGGER_ONCE || e->kind == ENT_TRIGGER_MULTIPLE) {
@@ -4157,7 +4533,7 @@ void entity_update(float dt) {
                     int hIdx = g_player.heldEnt;
                     he->held = false;
                     g_player.heldEnt = -1;
-                    sound_play(SND_ENERGY_DISSOLVE, 0.75f);
+                    sound_play_3d((he->kind == ENT_TURRET) ? SND_TURRET_VO_FIZZLER : SND_ENERGY_DISSOLVE, 0.80f, he->origin, 850.0f);
                     entity_fire_output_ex(e, "OnDissolveBox", NULL, hIdx);
                     entity_fire_output_ex(he, "OnOutOfWorld", NULL, hIdx);
                     bool cubeHasRespawn = false;
@@ -4200,7 +4576,7 @@ void entity_update(float dt) {
                         p->held = false;
                         if (g_player.heldEnt == k) g_player.heldEnt = -1;
                     }
-                    sound_play(SND_ENERGY_DISSOLVE, 0.75f);
+                    sound_play_3d((p->kind == ENT_TURRET) ? SND_TURRET_VO_FIZZLER : SND_ENERGY_DISSOLVE, 0.80f, p->origin, 850.0f);
                     entity_fire_output_ex(e, "OnDissolveBox", NULL, k);
                     entity_fire_output_ex(p, "OnOutOfWorld", NULL, k);
                     bool cubeHasRespawn = false;
@@ -4263,7 +4639,8 @@ void entity_update(float dt) {
             }
         } else if (e->kind == ENT_TRIGGER_HURT && e->enabled) {
             if (aabb_overlap(g_player.pos, pExt, brush_center(e), e->halfExt)) {
-                touchingPoison = true;
+                if (e->isFireHurt) touchingFire = true;
+                else touchingPoison = true;
             }
         }
     }
@@ -4314,7 +4691,24 @@ void entity_update(float dt) {
         s_safeGroundTimer = 0.0f;
     }
 
-    // Toxic goo / poison 4-second survival timer (no longer instant kill!)
+    // Toxic goo / poison 3-second survival timer & separate Incinerator Fire burn damage!
+    if (touchingFire) {
+        g_player.inFire = true;
+        g_player.fireTimer += dt;
+        g_player.hurtFlash = fmaxf(g_player.hurtFlash, 0.55f);
+        g_player.poisonHurtTick -= dt;
+        if (g_player.poisonHurtTick <= 0.0f) {
+            sound_play(SND_FALL_PAIN, 0.72f);
+            g_player.poisonHurtTick = 0.45f;
+        }
+        g_player.health -= dt * 62.0f;
+        if (g_player.health <= 0.0f || g_player.fireTimer >= 1.8f) {
+            player_respawn_at_checkpoint("", false);
+        }
+    } else {
+        g_player.inFire = false;
+        g_player.fireTimer = fmaxf(0.0f, g_player.fireTimer - dt * 2.0f);
+    }
     if (touchingPoison) {
         g_player.inPoison = true;
         g_player.poisonTimer += dt;
@@ -4350,11 +4744,14 @@ void entity_update(float dt) {
     for (int i = 0; i < MAX_ENERGYBALLS; i++) {
         EnergyBall* b = &g_balls[i];
         if (!b->active) continue;
-        b->life -= dt;
-        if (b->life <= 0.0f) {
-            b->active = false;
-            sound_play(SND_ENERGY_DISSOLVE, 0.5f);
-            continue;
+        if (b->propBounceCooldown > 0.0f) b->propBounceCooldown -= dt;
+        if (!b->isInfinite) {
+            b->life -= dt;
+            if (b->life <= 0.0f) {
+                b->active = false;
+                sound_play_3d(SND_ENERGY_DISSOLVE, 0.5f, b->pos, 750.0f);
+                continue;
+            }
         }
         Vec3 prev = b->pos;
         Vec3 prevVel = b->vel;
@@ -4387,7 +4784,7 @@ void entity_update(float dt) {
                 float d = v3_dot(b->vel, tr.normal);
                 b->vel = v3_sub(b->vel, v3_mul(tr.normal, 2.0f * d));
                 b->bounces++;
-                sound_play(SND_ENERGY_BOUNCE, 0.6f);
+                sound_play_3d(SND_ENERGY_BOUNCE, 0.6f, b->pos, 780.0f);
             }
         }
         // High Energy Pellets collide with & bounce off cubes and turrets (held OR on floor),
@@ -4399,18 +4796,31 @@ void entity_update(float dt) {
             10.0f + fabsf(b->pos.y - prev.y) * 0.5f,
             10.0f + fabsf(b->pos.z - prev.z) * 0.5f
         );
-        for (int tj = 0; tj < s_physEntCount; tj++) {
+        if (b->propBounceCooldown <= 0.0f) for (int tj = 0; tj < s_physEntCount; tj++) {
             Entity* pe = &g_ents[s_physEntIdx[tj]];
             if (!pe->used || pe->isTemplate || !pe->visible) continue;
             Vec3 pc = v3_add(pe->origin, pe->bboxCenter);
             Vec3 pBox = v3_add(pe->halfExt, pe->held ? v3(4.0f, 4.0f, 4.0f) : v3(2.0f, 2.0f, 2.0f));
             if (aabb_overlap(bSegMid, bSegExt, pc, pBox)) {
-                // Determine outward bounce normal from prop center toward pellet's pre-hit position
+                Vec3 norm = v3(0, 0, 0);
+                if (pe->held) {
+                    // Always launch cleanly away from the player along look direction so walking into a pellet never traps/jitters it!
+                    Vec3 fwdP;
+                    angles_to_basis(0.0f, g_player.yaw, 0.0f, &fwdP, NULL, NULL);
+                    norm = v3_norm(fwdP);
+                    float outSpd = fmaxf(preSpd, 340.0f);
+                    b->vel = v3_mul(norm, outSpd);
+                    b->pos = v3_add(pc, v3_mul(norm, fmaxf(pBox.x, pBox.y) + 18.0f));
+                    b->propBounceCooldown = 0.14f;
+                    b->bounces++;
+                    sound_play_3d(SND_ENERGY_BOUNCE, 0.65f, b->pos, 780.0f);
+                    blockedByProp = true;
+                    break;
+                }
                 Vec3 rel = v3_sub(prev, pc);
                 float rx = fabsf(rel.x) / fmaxf(pBox.x, 4.0f);
                 float ry = fabsf(rel.y) / fmaxf(pBox.y, 4.0f);
                 float rz = fabsf(rel.z) / fmaxf(pBox.z, 4.0f);
-                Vec3 norm = v3(0, 0, 0);
                 if (rx >= ry && rx >= rz)      norm.x = (rel.x >= 0.0f) ? 1.0f : -1.0f;
                 else if (ry >= rx && ry >= rz) norm.y = (rel.y >= 0.0f) ? 1.0f : -1.0f;
                 else                           norm.z = (rel.z >= 0.0f) ? 1.0f : -1.0f;
@@ -4431,12 +4841,12 @@ void entity_update(float dt) {
                     float spd = preSpd > 100.0f ? preSpd : 300.0f;
                     b->vel = v3_mul(norm, spd);
                 }
-                // Push pellet cleanly outside the struck face so it never re-triggers or tunnels into player
                 if (norm.x != 0.0f)      b->pos.x = pc.x + norm.x * (pBox.x + 12.0f);
                 else if (norm.y != 0.0f) b->pos.y = pc.y + norm.y * (pBox.y + 12.0f);
                 else                     b->pos.z = pc.z + norm.z * (pBox.z + 12.0f);
+                b->propBounceCooldown = 0.08f;
                 b->bounces++;
-                sound_play(SND_ENERGY_BOUNCE, 0.65f);
+                sound_play_3d(SND_ENERGY_BOUNCE, 0.65f, b->pos, 780.0f);
                 blockedByProp = true;
                 break;
             }
@@ -4565,10 +4975,15 @@ void entity_update(float dt) {
         Entity* a = &g_ents[s_physEntIdx[ia]];
         if (!a->used || a->isTemplate || !a->visible || a->held || a->motionDisabled) continue;
         Vec3 ca = v3_add(a->origin, a->bboxCenter);
+        bool aFar = (v3_len2(v3_sub(ca, g_player.pos)) > 900.0f * 900.0f);
+        bool aSlow = (v3_len2(a->vel) < 20.0f * 20.0f);
         for (int ib = ia + 1; ib < s_physEntCount; ib++) {
             Entity* b = &g_ents[s_physEntIdx[ib]];
             if (!b->used || b->isTemplate || !b->visible || b->held || b->motionDisabled) continue;
+            if (a->sleeping && b->sleeping) continue;
             Vec3 cb = v3_add(b->origin, b->bboxCenter);
+            if (aFar && aSlow && v3_len2(v3_sub(cb, g_player.pos)) > 900.0f * 900.0f &&
+                v3_len2(b->vel) < 20.0f * 20.0f) continue;
             float ox = (a->halfExt.x + b->halfExt.x) - fabsf(ca.x - cb.x);
             if (ox <= 0.0f) continue;
             float oy = (a->halfExt.y + b->halfExt.y) - fabsf(ca.y - cb.y);
@@ -4581,9 +4996,9 @@ void entity_update(float dt) {
             b->sleeping = false; b->sleepTimer = 0.0f;
 
             // Fast-moving cube/prop knocking over a standing turret!
-            if (a->kind == ENT_TURRET && !a->tipped && v3_len(b->vel) > 85.0f) {
+            if (a->kind == ENT_TURRET && !a->tipped && v3_len(b->vel) > 105.0f) {
                 tip_turret(a, v3(b->vel.x * 0.5f, b->vel.y * 0.5f, 80.0f));
-            } else if (b->kind == ENT_TURRET && !b->tipped && v3_len(a->vel) > 85.0f) {
+            } else if (b->kind == ENT_TURRET && !b->tipped && v3_len(a->vel) > 105.0f) {
                 tip_turret(b, v3(a->vel.x * 0.5f, a->vel.y * 0.5f, 80.0f));
             }
 

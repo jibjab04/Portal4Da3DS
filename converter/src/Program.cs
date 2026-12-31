@@ -14,12 +14,12 @@ namespace Portal3DS
 
         public MainForm()
         {
-            Text = "Portal 3DS Converter";
+            Text = "Portal 3DS Converter v" + CiaBuilder.VersionString;
             ClientSize = new Size(640, 520);
             Font = new Font("Segoe UI", 9f);
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
 
-            var title = new Label { Text = "Portal → Nintendo 3DS converter", Font = new Font("Segoe UI", 14f, FontStyle.Bold), Location = new Point(12, 10), AutoSize = true };
+            var title = new Label { Text = "Portal → Nintendo 3DS converter (v" + CiaBuilder.VersionString + ")", Font = new Font("Segoe UI", 14f, FontStyle.Bold), Location = new Point(12, 10), AutoSize = true };
             var sub = new Label { Text = "Converts YOUR copy of Portal (Steam) into a 3DS .cia + SD card folder. No game files are included in this tool.", Location = new Point(14, 42), Size = new Size(610, 20), ForeColor = Color.DimGray };
             Controls.Add(title); Controls.Add(sub);
 

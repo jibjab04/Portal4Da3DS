@@ -159,11 +159,17 @@ typedef struct {
     bool turretSeesPl;
     bool hasLaser;
     bool hasElevChild;
+    uint8_t turretState;      // 0=IDLE, 1=DEPLOYING, 2=FIRING, 3=SEARCHING, 4=RETRACTING, 5=PICKED_UP, 6=TIPPED_PANIC, 7=DEAD
+    uint8_t turretPose;       // 0=@idle, 1=@deploy, 2=@idlealert, 3=@fire, 4=@carry_pose
+    float turretStateTimer;
+    float turretVoCooldown;
     float turretScanTimer;
     float turretLaserTimer;
     Vec3 laserEnd;
     uint8_t portalDetMask;
     bool isCube;
+    bool isFireHurt;
+    int8_t coreType;          // prop_glados_core: 0=Curiosity, 1=Anger, 2=Cake, 3=Morality, -1=none
     bool isDropperCover;
     bool isBedCover;
     bool isElevatorBody;
@@ -223,6 +229,8 @@ typedef struct {
     float poisonTimer;
     float poisonHurtTick;
     bool inPoison;
+    bool inFire;
+    float fireTimer;
     float health;
     float hurtTimer;
     float hurtFlash;
@@ -240,10 +248,12 @@ typedef struct {
 
 typedef struct {
     bool active;
+    bool isInfinite;
     int launcherEnt;
     Vec3 pos;
     Vec3 vel;
     float life;
+    float propBounceCooldown;
     int bounces;
 } EnergyBall;
 
@@ -300,7 +310,7 @@ void entity_spawn_from_map(void);
 void entity_sync_parents(void);
 void entity_wake_near(Vec3 pos, float radius);
 void entity_update(float dt);
-void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, bool crouchHeld, bool usePressed);
+void player_update(float dt, float moveFwd, float moveRight, bool jumpPressed, bool crouchHeld, bool usePressed, bool throwPressed);
 
 void entity_trace_brushes(Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, bool checkPortalCarve, TraceResult* tr);
 bool entity_brush_portalable(int entIdx);

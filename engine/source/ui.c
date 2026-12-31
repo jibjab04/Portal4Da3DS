@@ -981,7 +981,11 @@ void ui_update(float dt, float fps) {
                 if (hit_rect(tx, ty, 116, 146, 94, 42)) {
                     g_input.crouchToggle = !g_input.crouchToggle;
                     sound_play(SND_BUTTON, 0.35f);
-                } else if (hit_rect(tx, ty, 116, 192, 94, 40)) {
+                } else if (g_player.heldEnt >= 0 && hit_rect(tx, ty, 116, 192, 45, 40)) {
+                    g_input.btnUsePressed = true;
+                } else if (g_player.heldEnt >= 0 && hit_rect(tx, ty, 165, 192, 45, 40)) {
+                    g_input.btnThrowPressed = true;
+                } else if (g_player.heldEnt < 0 && hit_rect(tx, ty, 116, 192, 94, 40)) {
                     g_input.btnUsePressed = true;
                 } else if (hit_rect(tx, ty, 216, 146, 96, 42)) {
                     g_cfg.control_scheme = (g_cfg.control_scheme + 1) % CTRL_SCHEME_COUNT;
@@ -1012,7 +1016,11 @@ void ui_update(float dt, float fps) {
                 } else if (hit_rect(tx, ty, 6, 136, 72, 46)) {
                     g_input.crouchToggle = !g_input.crouchToggle;
                     sound_play(SND_BUTTON, 0.35f);
-                } else if (hit_rect(tx, ty, 6, 186, 72, 48)) {
+                } else if (g_player.heldEnt >= 0 && hit_rect(tx, ty, 6, 186, 72, 22)) {
+                    g_input.btnUsePressed = true;
+                } else if (g_player.heldEnt >= 0 && hit_rect(tx, ty, 6, 211, 72, 23)) {
+                    g_input.btnThrowPressed = true;
+                } else if (g_player.heldEnt < 0 && hit_rect(tx, ty, 6, 186, 72, 48)) {
                     g_input.btnUsePressed = true;
                 } else if (hit_rect(tx, ty, 238, 6, 76, 32)) {
                     g_cfg.control_scheme = (g_cfg.control_scheme + 1) % CTRL_SCHEME_COUNT;
@@ -1080,13 +1088,17 @@ static void draw_minimap_widget(float x, float y, float size) {
 }
 
 static void draw_button(float x, float y, float w, float h, const char* label, bool active, float ar, float ag, float ab) {
-    float bgR = active ? ar : 0.13f;
-    float bgG = active ? ag : 0.16f;
-    float bgB = active ? ab : 0.20f;
-    ui_rect(x, y, w, h, bgR, bgG, bgB, 1.0f);
-    ui_rect_outline(x, y, w, h, 2.0f, active ? 1.0f : ar, active ? 1.0f : ag, active ? 1.0f : ab, 1.0f);
+    // Authentic Valve Portal 1 Source VGUI2 matte charcoal button with crisp 1px grey hairline & orange active accent
+    float bgR = active ? (0.18f + ar * 0.24f) : 0.14f;
+    float bgG = active ? (0.15f + ag * 0.22f) : 0.15f;
+    float bgB = active ? (0.14f + ab * 0.18f) : 0.17f;
+    ui_rect(x, y, w, h, bgR, bgG, bgB, 0.94f);
+    ui_rect_outline(x, y, w, h, 1.0f, active ? ar : 0.42f, active ? ag : 0.45f, active ? ab : 0.49f, active ? 0.95f : 0.65f);
+    if (active) {
+        ui_rect(x + 1.0f, y + 1.0f, 3.0f, h - 2.0f, ar, ag, ab, 1.0f);
+    }
     float sc = (w >= 96 && h >= 30 && strlen(label) <= 6) ? 2.0f : 1.0f;
-    ui_text_centered(x, y, w, h, sc, 0.96f, 0.98f, 1.0f, label);
+    ui_text_centered(x, y, w, h, sc, active ? 0.98f : 0.90f, active ? 0.98f : 0.91f, active ? 0.98f : 0.93f, label);
 }
 
 static void format_slot_summary(int slot, char* out, size_t maxLen) {
@@ -1102,12 +1114,12 @@ static void format_slot_summary(int slot, char* out, size_t maxLen) {
 }
 
 static void draw_menu_screen(void) {
-    ui_rect(0, 0, 320, 240, 0.07f, 0.09f, 0.12f, 1.0f);
-    ui_rect(0, 0, 320, 26, 0.11f, 0.15f, 0.20f, 1.0f);
-    ui_rect(0, 26, 320, 2, 0.15f, 0.68f, 1.0f, 1.0f);
+    ui_rect(0, 0, 320, 240, 0.10f, 0.11f, 0.13f, 1.0f);
+    ui_rect(0, 0, 320, 26, 0.13f, 0.14f, 0.16f, 1.0f);
+    ui_rect(0, 26, 320, 1, 0.96f, 0.50f, 0.08f, 0.90f);
 
     if (s_page == PAGE_MAIN && g_inTitleScreen) {
-        ui_text_centered(0, 0, 320, 26, 1.0f, 0.92f, 0.94f, 0.96f, "PORTAL");
+        ui_text_centered(0, 0, 320, 26, 1.0f, 0.92f, 0.93f, 0.95f, "PORTAL");
 
         int latest = save_find_latest_slot();
         char contLbl[40];
@@ -1128,15 +1140,15 @@ static void draw_menu_screen(void) {
         };
         for (int i = 0; i < 7; i++) {
             bool sel = (s_cursor == i);
-            float ar = (i == 6) ? 0.90f : ((i == 0 || i == 5) ? 1.0f : 0.20f);
-            float ag = (i == 6) ? 0.35f : ((i == 0) ? 0.56f : ((i == 5) ? 0.70f : 0.72f));
-            float ab = (i == 6) ? 0.25f : ((i == 0) ? 0.12f : ((i == 5) ? 0.14f : 1.0f));
+            float ar = (i == 6) ? 0.85f : 0.96f;
+            float ag = (i == 6) ? 0.34f : 0.50f;
+            float ab = (i == 6) ? 0.24f : 0.08f;
             draw_button(32, 32 + i * 29, 256, 24, items[i], sel, ar, ag, ab);
         }
     } else if (s_page == PAGE_MAIN && g_inPauseMenu) {
         char hdr[48];
         snprintf(hdr, sizeof(hdr), "PAUSED  -  CHAMBER %s", g_map.chamberLabel);
-        ui_text_centered(0, 0, 320, 26, 1.0f, 1.0f, 0.70f, 0.20f, hdr);
+        ui_text_centered(0, 0, 320, 26, 1.0f, 0.92f, 0.93f, 0.95f, hdr);
 
         const char* items[6] = {
             "RESUME GAME",
@@ -1148,14 +1160,14 @@ static void draw_menu_screen(void) {
         };
         for (int i = 0; i < 6; i++) {
             bool sel = (s_cursor == i);
-            float ar = (i == 5) ? 0.95f : ((i == 1) ? 1.0f  : ((i == 0) ? 0.18f : 0.28f));
-            float ag = (i == 5) ? 0.40f : ((i == 1) ? 0.62f : ((i == 0) ? 0.75f : 0.62f));
-            float ab = (i == 5) ? 0.15f : ((i == 1) ? 0.15f : ((i == 0) ? 1.0f  : 0.90f));
+            float ar = (i == 5) ? 0.85f : 0.96f;
+            float ag = (i == 5) ? 0.34f : 0.50f;
+            float ab = (i == 5) ? 0.24f : 0.08f;
             draw_button(36, 34 + i * 32, 248, 27, items[i], sel, ar, ag, ab);
         }
     } else if (s_page == PAGE_OPTIONS) {
-        draw_button(6, 3, 66, 20, "< BACK", false, 0.2f, 0.7f, 1.0f);
-        ui_text_centered(72, 0, 248, 26, 1.0f, 0.30f, 0.85f, 1.0f, "OPTIONS");
+        draw_button(6, 3, 66, 20, "< BACK", false, 0.96f, 0.50f, 0.08f);
+        ui_text_centered(72, 0, 248, 26, 1.0f, 0.92f, 0.93f, 0.95f, "OPTIONS");
 
         char lines[12][64];
         snprintf(lines[0], 64, "Controls: %s", config_scheme_name(g_cfg.control_scheme));
@@ -1174,46 +1186,46 @@ static void draw_menu_screen(void) {
         for (int i = 0; i < 12; i++) {
             float y = 28.0f + i * 16.0f;
             bool sel = (i == s_cursor);
-            if (sel) ui_rect(4, y, 312, 15, 0.16f, 0.40f, 0.58f, 1.0f);
-            ui_text(10, y + 4, 1.0f, sel ? 1.0f : 0.85f, sel ? 1.0f : 0.90f, sel ? 1.0f : 0.96f, 1.0f, lines[i]);
+            if (sel) ui_rect(4, y, 312, 15, 0.38f, 0.21f, 0.08f, 0.95f);
+            ui_text(10, y + 4, 1.0f, sel ? 1.0f : 0.84f, sel ? 0.96f : 0.86f, sel ? 0.90f : 0.89f, 1.0f, lines[i]);
         }
-        ui_rect(0, 222, 320, 18, 0.05f, 0.07f, 0.09f, 1.0f);
-        ui_text(6, 227, 1.0f, 0.65f, 0.80f, 0.92f, 1.0f, config_scheme_desc(g_cfg.control_scheme));
+        ui_rect(0, 222, 320, 18, 0.08f, 0.09f, 0.11f, 1.0f);
+        ui_text(6, 227, 1.0f, 0.72f, 0.74f, 0.78f, 1.0f, config_scheme_desc(g_cfg.control_scheme));
     } else if (s_page == PAGE_SAVE_SLOTS) {
-        draw_button(6, 3, 66, 20, "< BACK", false, 0.2f, 0.7f, 1.0f);
-        ui_text_centered(72, 0, 248, 26, 1.0f, 0.25f, 0.88f, 0.55f, "SAVE GAME");
+        draw_button(6, 3, 66, 20, "< BACK", false, 0.96f, 0.50f, 0.08f);
+        ui_text_centered(72, 0, 248, 26, 1.0f, 0.92f, 0.93f, 0.95f, "SAVE GAME");
 
         // Show Autosave status (read-only info bar)
         char autoTxt[64];
         format_slot_summary(SAVE_SLOT_AUTOSAVE, autoTxt, sizeof(autoTxt));
-        ui_rect(16, 36, 288, 30, 0.11f, 0.14f, 0.18f, 1.0f);
-        ui_rect_outline(16, 36, 288, 30, 1.0f, 0.45f, 0.52f, 0.60f, 1.0f);
-        ui_text(24, 47, 1.0f, 0.68f, 0.78f, 0.86f, 1.0f, autoTxt);
+        ui_rect(16, 36, 288, 30, 0.13f, 0.14f, 0.16f, 1.0f);
+        ui_rect_outline(16, 36, 288, 30, 1.0f, 0.42f, 0.45f, 0.49f, 0.65f);
+        ui_text(24, 47, 1.0f, 0.76f, 0.78f, 0.82f, 1.0f, autoTxt);
 
         for (int s = 1; s <= 3; s++) {
             char lbl[64];
             format_slot_summary(s, lbl, sizeof(lbl));
-            draw_button(16, 78 + (s - 1) * 46, 288, 39, lbl, s_cursor == s, 0.20f, 0.78f, 0.45f);
+            draw_button(16, 78 + (s - 1) * 46, 288, 39, lbl, s_cursor == s, 0.96f, 0.50f, 0.08f);
         }
-        ui_text_centered(0, 220, 320, 16, 1.0f, 0.55f, 0.70f, 0.82f, "TAP A SLOT TO SAVE PROGRESS");
+        ui_text_centered(0, 220, 320, 16, 1.0f, 0.65f, 0.67f, 0.70f, "TAP A SLOT TO SAVE PROGRESS");
     } else if (s_page == PAGE_LOAD_SLOTS) {
-        draw_button(6, 3, 66, 20, "< BACK", false, 0.2f, 0.7f, 1.0f);
-        ui_text_centered(72, 0, 248, 26, 1.0f, 0.30f, 0.85f, 1.0f, "LOAD GAME");
+        draw_button(6, 3, 66, 20, "< BACK", false, 0.96f, 0.50f, 0.08f);
+        ui_text_centered(72, 0, 248, 26, 1.0f, 0.92f, 0.93f, 0.95f, "LOAD GAME");
 
         for (int s = 0; s < 4; s++) {
             const SaveSlotInfo* si = save_get_slot(s);
             char lbl[64];
             format_slot_summary(s, lbl, sizeof(lbl));
             bool valid = (si && si->valid);
-            float ar = valid ? (s == 0 ? 1.0f : 0.20f) : 0.30f;
-            float ag = valid ? (s == 0 ? 0.56f : 0.72f) : 0.34f;
-            float ab = valid ? (s == 0 ? 0.12f : 1.0f) : 0.38f;
+            float ar = valid ? 0.96f : 0.36f;
+            float ag = valid ? 0.50f : 0.38f;
+            float ab = valid ? 0.08f : 0.41f;
             draw_button(16, 36 + s * 46, 288, 39, lbl, s_cursor == s && valid, ar, ag, ab);
         }
     } else if (s_page == PAGE_CHAMBERS_UNLOCKED || s_page == PAGE_CHAMBERS_MASTER) {
         bool master = (s_page == PAGE_CHAMBERS_MASTER);
-        draw_button(6, 3, 66, 20, "< BACK", false, 0.2f, 0.7f, 1.0f);
-        ui_text_centered(72, 0, 248, 26, 1.0f, master ? 1.0f : 0.30f, master ? 0.58f : 0.85f, master ? 0.15f : 1.0f,
+        draw_button(6, 3, 66, 20, "< BACK", false, 0.96f, 0.50f, 0.08f);
+        ui_text_centered(72, 0, 248, 26, 1.0f, 0.92f, 0.93f, 0.95f,
                          master ? "MASTER CHAMBER SELECT" : "UNLOCKED CHAMBERS");
         for (int i = 0; i < g_mapCount && i < 18; i++) {
             int col = i % 3, row = i / 3;
@@ -1222,34 +1234,34 @@ static void draw_menu_screen(void) {
             char lbl[24];
             if (unlocked) snprintf(lbl, sizeof(lbl), "CH %s", g_mapList[i].chamber);
             else          snprintf(lbl, sizeof(lbl), "LOCKED");
-            float ar = unlocked ? (master ? 1.0f : 0.18f) : 0.26f;
-            float ag = unlocked ? (master ? 0.55f : 0.65f) : 0.28f;
-            float ab = unlocked ? (master ? 0.12f : 0.95f) : 0.32f;
+            float ar = unlocked ? 0.96f : 0.30f;
+            float ag = unlocked ? 0.50f : 0.32f;
+            float ab = unlocked ? 0.08f : 0.34f;
             draw_button(bx, by, 97, 28, lbl, (i == s_cursor && unlocked), ar, ag, ab);
         }
     } else if (s_page == PAGE_CHEATS) {
-        draw_button(6, 3, 66, 20, "< BACK", false, 0.2f, 0.7f, 1.0f);
-        ui_text_centered(72, 0, 248, 26, 1.0f, 1.0f, 0.58f, 0.15f, "APERTURE DEV / CHEATS");
+        draw_button(6, 3, 66, 20, "< BACK", false, 0.96f, 0.50f, 0.08f);
+        ui_text_centered(72, 0, 248, 26, 1.0f, 0.96f, 0.54f, 0.14f, "APERTURE DEV / CHEATS");
         char gunLbl[48];
         snprintf(gunLbl, sizeof(gunLbl), "UNLOCK DUAL PORTAL GUN: %s", g_cfg.auto_dual_portal ? "ON" : "OFF");
-        draw_button(24, 54,  272, 36, gunLbl, s_cursor == 0, 1.0f, 0.55f, 0.12f);
-        draw_button(24, 98,  272, 36, "MASTER CHAMBER SELECT (ALL 18)", s_cursor == 1, 0.20f, 0.72f, 1.0f);
-        draw_button(24, 142, 272, 36, "RETURN", s_cursor == 2, 0.55f, 0.62f, 0.70f);
-        ui_text_centered(0, 208, 320, 16, 1.0f, 0.58f, 0.68f, 0.78f, "COMBO: START + SELECT + R");
+        draw_button(24, 54,  272, 36, gunLbl, s_cursor == 0, 0.96f, 0.50f, 0.08f);
+        draw_button(24, 98,  272, 36, "MASTER CHAMBER SELECT (ALL 18)", s_cursor == 1, 0.96f, 0.50f, 0.08f);
+        draw_button(24, 142, 272, 36, "RETURN", s_cursor == 2, 0.55f, 0.58f, 0.62f);
+        ui_text_centered(0, 208, 320, 16, 1.0f, 0.65f, 0.67f, 0.70f, "COMBO: START + SELECT + R");
     }
 
     if (s_statusFlashTimer > 0.0f && s_statusFlash[0]) {
-        ui_rect(12, 218, 296, 18, 0.04f, 0.16f, 0.24f, 0.95f);
-        ui_rect_outline(12, 218, 296, 18, 1.0f, 0.25f, 0.85f, 1.0f, 1.0f);
-        ui_text_centered(12, 218, 296, 18, 1.0f, 0.95f, 0.98f, 1.0f, s_statusFlash);
+        ui_rect(12, 218, 296, 18, 0.12f, 0.13f, 0.15f, 0.95f);
+        ui_rect_outline(12, 218, 296, 18, 1.0f, 0.96f, 0.50f, 0.08f, 0.90f);
+        ui_text_centered(12, 218, 296, 18, 1.0f, 0.94f, 0.95f, 0.96f, s_statusFlash);
     }
 }
 
 static void draw_aperture_info_panel(float x, float y, float w, float h) {
-    ui_rect(x, y, w, h, 0.12f, 0.15f, 0.19f, 1.0f);
-    ui_rect_outline(x, y, w, h, 2.0f, 0.25f, 0.60f, 0.80f, 1.0f);
-    ui_rect(x + 2, y + 2, w - 4, 18, 0.18f, 0.23f, 0.29f, 1.0f);
-    ui_text(x + 8, y + 7, 1.0f, 0.30f, 0.82f, 1.0f, 1.0f, "APERTURE TEST INFO");
+    ui_rect(x, y, w, h, 0.13f, 0.14f, 0.16f, 1.0f);
+    ui_rect_outline(x, y, w, h, 1.0f, 0.42f, 0.45f, 0.49f, 0.70f);
+    ui_rect(x + 1, y + 1, w - 2, 18, 0.17f, 0.18f, 0.20f, 1.0f);
+    ui_text(x + 8, y + 6, 1.0f, 0.96f, 0.54f, 0.14f, 1.0f, "APERTURE TEST INFO");
 
     int cubes = 0, fizz = 0, turrets = 0;
     for (int i = 0; i < g_entCount; i++) {
@@ -1262,13 +1274,14 @@ static void draw_aperture_info_panel(float x, float y, float w, float h) {
     snprintf(l1, sizeof(l1), "CUBES:   %d", cubes);
     snprintf(l2, sizeof(l2), "FIZZLERS:%d", fizz);
     snprintf(l3, sizeof(l3), "TURRETS: %d", turrets);
-    ui_text(x + 10, y + 28, 1.0f, 0.90f, 0.94f, 0.98f, 1.0f, l1);
-    ui_text(x + 10, y + 42, 1.0f, 0.70f, 0.88f, 1.0f, 1.0f, l2);
-    ui_text(x + 10, y + 56, 1.0f, 1.0f, 0.72f, 0.55f, 1.0f, l3);
+    ui_text(x + 10, y + 28, 1.0f, 0.90f, 0.91f, 0.93f, 1.0f, l1);
+    ui_text(x + 10, y + 42, 1.0f, 0.80f, 0.82f, 0.85f, 1.0f, l2);
+    ui_text(x + 10, y + 56, 1.0f, 0.96f, 0.62f, 0.34f, 1.0f, l3);
 
-    ui_text(x + 10, y + 76, 1.0f, 0.75f, 0.80f, 0.86f, 1.0f, config_scheme_name(g_cfg.control_scheme));
-    ui_rect(x + 8, y + h - 26, w - 16, 18, 0.18f, 0.32f, 0.44f, 1.0f);
-    ui_text_centered(x + 8, y + h - 26, w - 16, 18, 1.0f, 0.85f, 0.95f, 1.0f, "TAP FOR MINIMAP");
+    ui_text(x + 10, y + 76, 1.0f, 0.74f, 0.76f, 0.80f, 1.0f, config_scheme_name(g_cfg.control_scheme));
+    ui_rect(x + 8, y + h - 26, w - 16, 18, 0.19f, 0.20f, 0.23f, 1.0f);
+    ui_rect_outline(x + 8, y + h - 26, w - 16, 18, 1.0f, 0.42f, 0.45f, 0.49f, 0.65f);
+    ui_text_centered(x + 8, y + h - 26, w - 16, 18, 1.0f, 0.88f, 0.90f, 0.92f, "TAP FOR MINIMAP");
 }
 
 // Compute current visible terminal page lines & active ASCII art index at time t
@@ -1428,14 +1441,14 @@ void ui_draw_bottom(C3D_RenderTarget* target, float fps) {
         return;
     }
 
-    ui_rect(0, 0, 320, 240, 0.08f, 0.10f, 0.13f, 1.0f);
+    ui_rect(0, 0, 320, 240, 0.10f, 0.11f, 0.13f, 1.0f);
 
     if (!is_touch_cam_scheme()) {
         // === LEFT TOP: APERTURE CHAMBER BADGE ===
-        ui_rect(8, 8, 154, 130, 0.90f, 0.92f, 0.94f, 1.0f);
-        ui_rect(8, 8, 154, 20, 0.12f, 0.15f, 0.19f, 1.0f);
-        ui_text(14, 14, 1.0f, 0.25f, 0.78f, 1.0f, 1.0f, "APERTURE CHAMBER");
-        ui_text(22, 34, 5.0f, 0.10f, 0.12f, 0.15f, 1.0f, g_map.chamberLabel);
+        ui_rect(8, 8, 154, 130, 0.90f, 0.91f, 0.92f, 1.0f);
+        ui_rect(8, 8, 154, 20, 0.13f, 0.14f, 0.16f, 1.0f);
+        ui_text(14, 14, 1.0f, 0.92f, 0.93f, 0.95f, 1.0f, "APERTURE CHAMBER");
+        ui_text(22, 34, 5.0f, 0.10f, 0.11f, 0.13f, 1.0f, g_map.chamberLabel);
 
         bool lastBlue = (g_lastFiredPortal == 0 && g_portals[0].active);
         bool lastOrng = (g_lastFiredPortal == 1 && g_portals[1].active);
@@ -1474,15 +1487,20 @@ void ui_draw_bottom(C3D_RenderTarget* target, float fps) {
 
         // === BOTTOM HALF: ACTION BUTTONS (Gyro mode includes dedicated RESET VIEW button!) ===
         if (g_cfg.control_scheme == CTRL_GYRO) {
-            draw_button(8, 146, 102, 42, "JUMP", false, 0.18f, 0.72f, 1.0f);
-            draw_button(8, 192, 102, 40, "RESET VIEW", false, 0.15f, 0.88f, 0.92f);
+            draw_button(8, 146, 102, 42, "JUMP", false, 0.96f, 0.50f, 0.08f);
+            draw_button(8, 192, 102, 40, "RESET VIEW", false, 0.96f, 0.50f, 0.08f);
         } else {
-            draw_button(8, 146, 102, 86, "JUMP", false, 0.18f, 0.72f, 1.0f);
+            draw_button(8, 146, 102, 86, "JUMP", false, 0.96f, 0.50f, 0.08f);
         }
-        draw_button(116, 146, 94,  42, g_player.crouched ? "CROUCH*" : "CROUCH", g_player.crouched, 0.95f, 0.55f, 0.12f);
-        draw_button(116, 192, 94,  40, g_player.heldEnt >= 0 ? "DROP" : "USE/GRAB", g_player.heldEnt >= 0, 0.25f, 0.85f, 0.45f);
-        draw_button(216, 146, 96,  42, "CONTROLS", false, 0.45f, 0.65f, 0.95f);
-        draw_button(216, 192, 96,  40, "MENU", false, 0.75f, 0.78f, 0.82f);
+        draw_button(116, 146, 94, 42, g_player.crouched ? "CROUCH*" : "CROUCH", g_player.crouched, 0.96f, 0.50f, 0.08f);
+        if (g_player.heldEnt >= 0) {
+            draw_button(116, 192, 45, 40, "DROP", true, 0.96f, 0.50f, 0.08f);
+            draw_button(165, 192, 45, 40, "THROW", true, 0.96f, 0.50f, 0.08f);
+        } else {
+            draw_button(116, 192, 94, 40, "USE/GRAB", false, 0.96f, 0.50f, 0.08f);
+        }
+        draw_button(216, 146, 96, 42, "CONTROLS", false, 0.96f, 0.50f, 0.08f);
+        draw_button(216, 192, 96, 40, "MENU", false, 0.96f, 0.50f, 0.08f);
     } else {
         ui_rect(6, 6, 144, 70, 0.90f, 0.92f, 0.94f, 1.0f);
         ui_text(12, 10, 1.0f, 0.15f, 0.22f, 0.28f, 1.0f, "CHAMBER");
@@ -1507,18 +1525,23 @@ void ui_draw_bottom(C3D_RenderTarget* target, float fps) {
             ui_rect_outline(158, 6, 70, 70, 2.0f, 0.25f, 0.60f, 0.80f, 1.0f);
             ui_text_centered(158, 6, 70, 70, 1.0f, 0.75f, 0.88f, 1.0f, "MAP OFF");
         }
-        draw_button(238, 6,  76, 32, "CTRL", false, 0.35f, 0.7f, 1.0f);
-        draw_button(238, 42, 76, 32, "MENU", false, 0.8f, 0.8f, 0.85f);
+        draw_button(238, 6,  76, 32, "CTRL", false, 0.96f, 0.50f, 0.08f);
+        draw_button(238, 42, 76, 32, "MENU", false, 0.96f, 0.50f, 0.08f);
 
-        draw_button(6, 84,  72, 48, "JUMP", false, 0.18f, 0.72f, 1.0f);
-        draw_button(6, 136, 72, 46, "CROUCH", g_player.crouched, 0.95f, 0.55f, 0.12f);
-        draw_button(6, 186, 72, 48, g_player.heldEnt >= 0 ? "DROP" : "USE", g_player.heldEnt >= 0, 0.25f, 0.85f, 0.45f);
+        draw_button(6, 84,  72, 48, "JUMP", false, 0.96f, 0.50f, 0.08f);
+        draw_button(6, 136, 72, 46, "CROUCH", g_player.crouched, 0.96f, 0.50f, 0.08f);
+        if (g_player.heldEnt >= 0) {
+            draw_button(6, 186, 72, 22, "DROP", true, 0.96f, 0.50f, 0.08f);
+            draw_button(6, 211, 72, 23, "THROW", true, 0.96f, 0.50f, 0.08f);
+        } else {
+            draw_button(6, 186, 72, 48, "USE", false, 0.96f, 0.50f, 0.08f);
+        }
 
-        ui_rect(84, 84, 230, 150, 0.11f, 0.14f, 0.18f, 1.0f);
-        ui_rect_outline(84, 84, 230, 150, 2.0f, 0.22f, 0.68f, 0.95f, 1.0f);
-        ui_rect(198, 114, 2, 90, 0.18f, 0.26f, 0.34f, 1.0f);
-        ui_rect(134, 158, 130, 2, 0.18f, 0.26f, 0.34f, 1.0f);
-        ui_text_centered(84, 92, 230, 18, 1.0f, 0.45f, 0.75f, 0.95f, "DRAG HERE TO LOOK");
+        ui_rect(84, 84, 230, 150, 0.13f, 0.14f, 0.16f, 1.0f);
+        ui_rect_outline(84, 84, 230, 150, 1.0f, 0.42f, 0.45f, 0.49f, 0.70f);
+        ui_rect(198, 114, 2, 90, 0.24f, 0.26f, 0.29f, 1.0f);
+        ui_rect(134, 158, 130, 2, 0.24f, 0.26f, 0.29f, 1.0f);
+        ui_text_centered(84, 92, 230, 18, 1.0f, 0.70f, 0.72f, 0.76f, "DRAG HERE TO LOOK");
     }
 
     ui_flush();
@@ -1606,15 +1629,14 @@ void ui_draw_top_hud(float fps) {
 
     // Clean PAUSED screen on top screen when pause menu is open!
     if (g_inPauseMenu) {
-        ui_rect(0, 0, 400, 240, 0.04f, 0.06f, 0.09f, 0.62f);
-        ui_rect(90, 74, 220, 92, 0.08f, 0.11f, 0.15f, 0.92f);
-        ui_rect_outline(90, 74, 220, 92, 2.0f, 0.20f, 0.72f, 1.0f, 1.0f);
-        ui_rect(92, 76, 108, 3, 0.15f, 0.68f, 1.0f, 1.0f);
-        ui_rect(200, 76, 108, 3, 1.0f, 0.52f, 0.10f, 1.0f);
-        ui_text_centered(90, 90, 220, 32, 4.0f, 0.96f, 0.98f, 1.0f, "PAUSED");
+        ui_rect(0, 0, 400, 240, 0.05f, 0.06f, 0.07f, 0.65f);
+        ui_rect(90, 74, 220, 92, 0.11f, 0.12f, 0.14f, 0.94f);
+        ui_rect_outline(90, 74, 220, 92, 1.0f, 0.45f, 0.48f, 0.52f, 0.85f);
+        ui_rect(91, 75, 218, 2, 0.96f, 0.50f, 0.08f, 0.95f);
+        ui_text_centered(90, 90, 220, 32, 4.0f, 0.94f, 0.95f, 0.96f, "PAUSED");
         char chInfo[48];
         snprintf(chInfo, sizeof(chInfo), "TEST CHAMBER %s", g_map.chamberLabel);
-        ui_text_centered(90, 134, 220, 16, 1.0f, 0.65f, 0.85f, 0.98f, chInfo);
+        ui_text_centered(90, 134, 220, 16, 1.0f, 0.78f, 0.80f, 0.84f, chInfo);
         ui_flush();
         return;
     }
@@ -1731,6 +1753,23 @@ void ui_draw_top_hud(float fps) {
             ui_rect_outline(126, 26, 148, 22, 1.0f, 1.0f, 0.35f, 0.15f, 0.95f);
             ui_text_centered(126, 28, 148, 12, 1.0f, 1.0f, 0.85f, 0.35f, pbuf);
             ui_rect(132, 42, 136.0f * (1.0f - frac), 3.0f, 1.0f, 0.42f * (1.0f - frac) + 0.18f, 0.12f, 0.95f);
+        }
+    }
+
+    // Incinerator fire burn vignette & heat warning bar (separate from toxic goo!)
+    if (g_player.fireTimer > 0.02f) {
+        float frac = clampf(g_player.fireTimer / 1.8f, 0.0f, 1.0f);
+        float flick = 0.85f + 0.15f * sinf(g_playTimeSec * 22.0f);
+        float a = (0.20f + 0.46f * frac) * flick;
+        ui_rect(0, 0, 400, 12, 1.0f, 0.36f, 0.06f, a);
+        ui_rect(0, 228, 400, 12, 1.0f, 0.36f, 0.06f, a);
+        ui_rect(0, 12, 12, 216, 1.0f, 0.36f, 0.06f, a);
+        ui_rect(388, 12, 12, 216, 1.0f, 0.36f, 0.06f, a);
+        if (g_player.inFire) {
+            ui_rect(126, 26, 148, 22, 0.16f, 0.06f, 0.02f, 0.88f);
+            ui_rect_outline(126, 26, 148, 22, 1.0f, 1.0f, 0.42f, 0.08f, 0.95f);
+            ui_text_centered(126, 28, 148, 12, 1.0f, 1.0f, 0.78f, 0.28f, "INCINERATOR HEAT");
+            ui_rect(132, 42, 136.0f * (1.0f - frac), 3.0f, 1.0f, 0.36f, 0.06f, 0.95f);
         }
     }
 

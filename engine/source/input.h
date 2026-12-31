@@ -10,6 +10,7 @@ typedef struct {
     bool jumpPressed;
     bool crouchHeld;
     bool usePressed;
+    bool throwPressed;
     bool fireBlue;
     bool fireOrange;
     bool resetPortals;
@@ -29,6 +30,7 @@ typedef struct {
     bool btnJumpPressed;
     bool btnCrouchHeld;
     bool btnUsePressed;
+    bool btnThrowPressed;
     bool btnFireBlue;
     bool btnFireOrange;
     bool btnResetView;

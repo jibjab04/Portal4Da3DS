@@ -101,6 +101,21 @@ namespace Portal3DS
             "player/footsteps/concrete1.wav", "player/footsteps/concrete2.wav", "player/footsteps/concrete3.wav", "player/footsteps/concrete4.wav",
             "weapons/physcannon/energy_bounce1.wav", "weapons/physcannon/energy_disintegrate4.wav", "buttons/portal_button_down_01.wav", "buttons/portal_button_up_01.wav",
             "plats/elevator_start1.wav", "plats/elevator_move_loop1.wav", "plats/elevator_stop1.wav", "ambient/alarms/portal_elevator_chime.wav",
+            // Authentic HL2/Portal Sentry Turret SFX
+            "npc/turret_floor/deploy.wav", "npc/turret_floor/retract.wav", "npc/turret_floor/ping.wav",
+            "npc/turret_floor/shoot1.wav", "npc/turret_floor/shoot2.wav", "npc/turret_floor/shoot3.wav",
+            "npc/turret_floor/die.wav",
+        };
+
+        // Authentic Valve Turret Voice Lines exported at 11025 Hz PCM16 so multiple turrets can talk without cutting off GLaDOS!
+        static readonly string[] TurretVoices = {
+            "npc/turret_floor/turret_active_1.wav", "npc/turret_floor/turret_active_2.wav", "npc/turret_floor/turret_active_4.wav",
+            "npc/turret_floor/turret_search_1.wav", "npc/turret_floor/turret_search_2.wav", "npc/turret_floor/turret_search_4.wav",
+            "npc/turret_floor/turret_retire_1.wav", "npc/turret_floor/turret_retire_2.wav",
+            "npc/turret_floor/turret_pickup_1.wav", "npc/turret_floor/turret_pickup_3.wav", "npc/turret_floor/turret_pickup_6.wav",
+            "npc/turret_floor/turret_tipped_1.wav", "npc/turret_floor/turret_tipped_2.wav",
+            "npc/turret_floor/turret_disabled_2.wav", "npc/turret_floor/turret_disabled_4.wav", "npc/turret_floor/turret_disabled_6.wav",
+            "npc/turret_floor/turret_fizzler_1.wav",
         };
 
         static readonly string[] MusicTracks = {
@@ -209,8 +224,11 @@ namespace Portal3DS
                 progress(step++, total);
                 log("Converting sounds & music ...");
                 int sOk = 0;
-                foreach (var s in Sounds) if (WavConverter.Convert(gfs.Read("sound/" + s), Path.Combine(sd, "snd", Path.GetFileNameWithoutExtension(s) + ".p3s"))) sOk++;
+                foreach (var s in Sounds) if (WavConverter.Convert(gfs.Read("sound/" + s), Path.Combine(sd, "snd", Path.GetFileNameWithoutExtension(s) + ".p3s"), 22050)) sOk++;
                 log("  " + sOk + "/" + Sounds.Length + " sounds converted");
+                int tvOk = 0;
+                foreach (var tv in TurretVoices) if (WavConverter.Convert(gfs.Read("sound/" + tv), Path.Combine(sd, "snd", Path.GetFileNameWithoutExtension(tv) + ".p3s"), 11025)) tvOk++;
+                log("  " + tvOk + "/" + TurretVoices.Length + " turret voice lines converted");
                 int mOk = 0;
                 foreach (var mt in MusicTracks)
                 {
@@ -253,8 +271,8 @@ namespace Portal3DS
 
     public static class WavConverter
     {
-        /// <summary>Converts PCM/ADPCM WAV into mono s16 22050Hz raw .p3s</summary>
-        public static bool Convert(byte[] d, string outPath)
+        /// <summary>Converts PCM/ADPCM WAV into mono s16 raw .p3s at outRate Hz</summary>
+        public static bool Convert(byte[] d, string outPath, int outRate = 22050)
         {
             if (d == null || d.Length < 44 || Encoding.ASCII.GetString(d, 0, 4) != "RIFF") return false;
             int pos = 12; int fmt = 0, ch = 1, rate = 22050, bits = 16, blockAlign = 0; int dataOfs = -1, dataLen = 0;
@@ -321,8 +339,7 @@ namespace Portal3DS
                 }
             }
             else return false;
-            // resample to 22050
-            int outRate = 22050;
+            // resample to outRate
             int outN = (int)((long)mono.Count * outRate / Math.Max(1, rate));
             Directory.CreateDirectory(Path.GetDirectoryName(outPath));
             using (var f = File.Create(outPath))

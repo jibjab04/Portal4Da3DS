@@ -51,6 +51,12 @@ static P3Model* s_viewModel = NULL;
 static P3Model* s_chellModel = NULL;
 static bool     s_triedChell = false;
 
+#define TURRET_NUM_POSES 5
+static P3Model*     s_turretModel = NULL;
+static P3ModelVert* s_turretPoseVerts[TURRET_NUM_POSES] = { NULL, NULL, NULL, NULL, NULL };
+static bool         s_turretPosesLoaded = false;
+static Vec3         s_frameEye = { 0.0f, 0.0f, 0.0f };
+
 // Original Valve Chell skeletal animation poses decoded from models/player/chell_animations.mdl (chell_poses.p3a)
 typedef struct {
     uint8_t b0, b1, w0, w1;
@@ -119,6 +125,77 @@ static void apply_chell_pose(int poseIdx) {
         dst[i].z = m0[8] * x + m0[9] * y + m0[10] * z + m0[11];
     }
     GSPGPU_FlushDataCache(dst, (size_t)nv * sizeof(P3ModelVert));
+}
+
+static void load_turret_poses(void) {
+    if (s_turretPosesLoaded || !s_turretModel || !s_turretModel->loaded) return;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/models/models/props/turret_01_poses.p3a", P3_BASE_DIR);
+    FILE* f = fopen(path, "rb");
+    if (!f) return;
+    char magic[4];
+    int nPoses = 0, nBones = 0, nVerts = 0;
+    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, "P3A1", 4) != 0 ||
+        fread(&nPoses, 4, 1, f) != 1 || fread(&nBones, 4, 1, f) != 1 || fread(&nVerts, 4, 1, f) != 1 ||
+        nPoses <= 0 || nPoses > TURRET_NUM_POSES || nBones <= 0 || nBones > 64 || nVerts != s_turretModel->numVerts) {
+        fclose(f);
+        return;
+    }
+    size_t matFloats = (size_t)nPoses * (size_t)nBones * 12;
+    float* boneMats = (float*)malloc(matFloats * sizeof(float));
+    ChellSkinVert* skinVerts = (ChellSkinVert*)malloc((size_t)nVerts * sizeof(ChellSkinVert));
+    if (!boneMats || !skinVerts) {
+        free(boneMats); free(skinVerts);
+        fclose(f);
+        return;
+    }
+    if (fread(boneMats, sizeof(float), matFloats, f) != matFloats ||
+        fread(skinVerts, sizeof(ChellSkinVert), (size_t)nVerts, f) != (size_t)nVerts) {
+        free(boneMats); free(skinVerts);
+        fclose(f);
+        return;
+    }
+    fclose(f);
+
+    bool ok = true;
+    for (int p = 0; p < TURRET_NUM_POSES; p++) {
+        int srcPose = (p < nPoses) ? p : (nPoses - 1);
+        P3ModelVert* dst = (P3ModelVert*)linearAlloc((size_t)nVerts * sizeof(P3ModelVert));
+        if (!dst) { ok = false; break; }
+        memcpy(dst, s_turretModel->verts, (size_t)nVerts * sizeof(P3ModelVert));
+        const float* mats = boneMats + (size_t)srcPose * (size_t)nBones * 12;
+        for (int i = 0; i < nVerts; i++) {
+            int b0 = skinVerts[i].b0; if (b0 >= nBones) b0 = 0;
+            int b1 = skinVerts[i].b1; if (b1 >= nBones) b1 = b0;
+            float w0 = (float)skinVerts[i].w0 * (1.0f / 255.0f);
+            float w1 = (float)skinVerts[i].w1 * (1.0f / 255.0f);
+            float x = skinVerts[i].x, y = skinVerts[i].y, z = skinVerts[i].z;
+            const float* m0 = mats + b0 * 12;
+            float px = (m0[0] * x + m0[1] * y + m0[2] * z + m0[3]) * w0;
+            float py = (m0[4] * x + m0[5] * y + m0[6] * z + m0[7]) * w0;
+            float pz = (m0[8] * x + m0[9] * y + m0[10] * z + m0[11]) * w0;
+            if (w1 > 0.004f) {
+                const float* m1 = mats + b1 * 12;
+                px += (m1[0] * x + m1[1] * y + m1[2] * z + m1[3]) * w1;
+                py += (m1[4] * x + m1[5] * y + m1[6] * z + m1[7]) * w1;
+                pz += (m1[8] * x + m1[9] * y + m1[10] * z + m1[11]) * w1;
+            }
+            dst[i].x = px;
+            dst[i].y = py;
+            dst[i].z = pz;
+        }
+        GSPGPU_FlushDataCache(dst, (size_t)nVerts * sizeof(P3ModelVert));
+        s_turretPoseVerts[p] = dst;
+    }
+    free(boneMats);
+    free(skinVerts);
+    if (ok) {
+        s_turretPosesLoaded = true;
+    } else {
+        for (int p = 0; p < TURRET_NUM_POSES; p++) {
+            if (s_turretPoseVerts[p]) { linearFree(s_turretPoseVerts[p]); s_turretPoseVerts[p] = NULL; }
+        }
+    }
 }
 
 static void build_procedural_geo(void) {
@@ -273,6 +350,14 @@ void render_init(void) {
         }
         load_chell_poses();
     }
+    s_turretModel = model_load("models/props/turret_01.mdl");
+    if (s_turretModel) {
+        s_turretModel->pinned = true;
+        for (int i = 0; i < s_turretModel->numMats; i++) {
+            if (s_turretModel->mats[i].tex) s_turretModel->mats[i].tex->pinned = true;
+        }
+        load_turret_poses();
+    }
 }
 
 void render_shutdown(void) {
@@ -287,6 +372,10 @@ void render_shutdown(void) {
     if (s_fsClearVerts)    linearFree(s_fsClearVerts);
     if (s_chellBoneMats)  { free(s_chellBoneMats); s_chellBoneMats = NULL; }
     if (s_chellSkinVerts) { free(s_chellSkinVerts); s_chellSkinVerts = NULL; }
+    for (int p = 0; p < TURRET_NUM_POSES; p++) {
+        if (s_turretPoseVerts[p]) { linearFree(s_turretPoseVerts[p]); s_turretPoseVerts[p] = NULL; }
+    }
+    s_turretPosesLoaded = false;
     shaderProgramFree(&s_worldProg); DVLB_Free(s_worldDvlb);
     shaderProgramFree(&s_modelProg); DVLB_Free(s_modelDvlb);
     shaderProgramFree(&s_uiProg);    DVLB_Free(s_uiDvlb);
@@ -331,8 +420,8 @@ static void portal_basis_mtx(const Portal* p, float scaleW, float scaleH, C3D_Mt
     out->r[3].w = 1.0f;
 }
 
-static void draw_studio_model(const P3Model* m, int skin, const C3D_Mtx* proj, const C3D_Mtx* mv, float amb[3], Vec3 tint, bool setupShader, int meshLimit) {
-    if (!m || !m->loaded || !m->verts) return;
+static void draw_studio_model(const P3Model* m, int skin, const C3D_Mtx* proj, const C3D_Mtx* mv, float amb[3], Vec3 tint, bool setupShader, int meshLimit, const P3ModelVert* vertsOverride) {
+    if (!m || !m->loaded || (!m->verts && !vertsOverride)) return;
 
     if (setupShader) {
         C3D_BindProgram(&s_modelProg);
@@ -347,7 +436,7 @@ static void draw_studio_model(const P3Model* m, int skin, const C3D_Mtx* proj, c
 
     C3D_BufInfo buf;
     BufInfo_Init(&buf);
-    BufInfo_Add(&buf, m->verts, sizeof(P3ModelVert), 3, 0x210);
+    BufInfo_Add(&buf, (void*)(vertsOverride ? vertsOverride : m->verts), sizeof(P3ModelVert), 3, 0x210);
     C3D_SetBufInfo(&buf);
 
     int fam = (skin >= 0 && skin < m->numSkinFam) ? skin : 0;
@@ -626,6 +715,9 @@ static void build_vis_scene(VisScene* vis, const C3D_Mtx* view, const Frustum* f
                 if (isPortalPass) {
                     float pMax = critical ? (portalDynDist * 2.2f) : (e->lodClass == 1 ? 260.0f : portalDynDist);
                     if (d2 > pMax * pMax) continue;
+                } else if (e->kind == ENT_TURRET) {
+                    float tMax = stereoOn ? 900.0f : 1200.0f;
+                    if (d2 > tMax * tMax) continue;
                 } else if (!critical) {
                     float dMax = (e->lodClass == 1) ? (stereoOn ? 340.0f : 520.0f)
                                : (e->lodClass == 2) ? (stereoOn ? 480.0f : 720.0f)
@@ -640,8 +732,11 @@ static void build_vis_scene(VisScene* vis, const C3D_Mtx* view, const Frustum* f
 
             int dstSlot = (vis->numDyn < MAX_VIS_DYN) ? vis->numDyn++ : (MAX_VIS_DYN - 1);
             C3D_Mtx modelMtx;
-            // w_portalgun.mdl's barrel is 90 deg offset and shifted slightly forward from Hammer origin
-            float yawVis = (e->kind == ENT_WEAPON_PORTALGUN) ? (e->angles.y + 90.0f) : e->angles.y;
+            // w_portalgun.mdl's barrel is 90 deg offset and shifted slightly forward from Hammer origin;
+            // pedestal_center_reference.mdl receives +90 deg from Mdl.cs (!isStaticProp), so -90 aligns its cradle.
+            float yawVis = e->angles.y;
+            if (e->kind == ENT_WEAPON_PORTALGUN) yawVis = e->angles.y + 90.0f;
+            else if (e->model && strstr(e->model->name, "pedestal_center")) yawVis = e->angles.y - 90.0f;
             Vec3 posVis = e->origin;
             if (e->kind == ENT_WEAPON_PORTALGUN) {
                 Vec3 pFwd;
@@ -731,16 +826,22 @@ static void build_vis_scene(VisScene* vis, const C3D_Mtx* view, const Frustum* f
 
     // 3. Static Props (submerged-goo culling + heavy decorative prop LOD + 2-bucket near-first GPU triangle budget!)
     // Prevents Escape 02's 416 wall_pipes + 298 handrails & Ch 19/Escape 00's 57 clear_tubes from burying PICA200!
+    bool isHeavyBts = (strncmp(g_map.name, "testchmb_a_15", 13) == 0 || strncmp(g_map.name, "escape_", 7) == 0);
     float maxSpDist2   = isPortalPass ? (stereoOn ? 300.0f * 300.0f : 420.0f * 420.0f)
                                       : (stereoOn ? 1050.0f * 1050.0f : 1650.0f * 1650.0f);
     float decorDist2   = isPortalPass ? (240.0f * 240.0f)
+                       : isHeavyBts   ? (stereoOn ? 240.0f * 240.0f : 340.0f * 340.0f)
                                       : (stereoOn ? 340.0f * 340.0f : 520.0f * 520.0f);
     float tubeDist2    = isPortalPass ? (320.0f * 320.0f)
+                       : isHeavyBts   ? (stereoOn ? 360.0f * 360.0f : 520.0f * 520.0f)
                                       : (stereoOn ? 480.0f * 480.0f : 720.0f * 720.0f);
     float tinySpDist2  = stereoOn ? (440.0f * 440.0f) : (780.0f * 780.0f);
-    float thinPipeDist2 = stereoOn ? (380.0f * 380.0f) : (560.0f * 560.0f);
+    float thinPipeDist2 = isHeavyBts ? (stereoOn ? 280.0f * 280.0f : 400.0f * 400.0f)
+                                     : (stereoOn ? 380.0f * 380.0f : 560.0f * 560.0f);
     float nearDist2    = 380.0f * 380.0f;
-    int triBudget      = isPortalPass ? 9000 : (stereoOn ? 22000 : 40000);
+    int triBudget      = isPortalPass ? 9000
+                       : isHeavyBts   ? (stereoOn ? 18000 : 28000)
+                                      : (stereoOn ? 22000 : 40000);
     int usedTris       = 0;
 
     static uint16_t s_farIdx[MAX_STATIC_PROPS];
@@ -936,38 +1037,48 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
             if (vis->dyn[i].entIdx == -2) {
                 if (s_chellModel && s_chellModel->loaded) {
                     C3D_CullFace(GPU_CULL_NONE);
-                    draw_studio_model(s_chellModel, 0, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, 0);
+                    draw_studio_model(s_chellModel, 0, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, 0, NULL);
                     C3D_CullFace(GPU_CULL_BACK_CCW);
                 }
                 continue;
             }
             if (vis->dyn[i].entIdx == -3) {
                 if (s_viewModel && s_viewModel->loaded) {
-                    draw_studio_model(s_viewModel, 0, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, 0);
+                    draw_studio_model(s_viewModel, 0, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, 0, NULL);
                 }
                 continue;
             }
             const Entity* e = &g_ents[vis->dyn[i].entIdx];
             int meshLim = (e->isIncineratorDoor && e->progress > 0.5f && e->model && e->model->numMeshes >= 2) ? 1 : 0;
-            draw_studio_model(e->model, e->skin, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, meshLim);
+            const P3ModelVert* poseVerts = NULL;
+            if (e->kind == ENT_TURRET && e->model == s_turretModel && s_turretPosesLoaded) {
+                int tp = (e->turretPose < TURRET_NUM_POSES) ? (int)e->turretPose : 0;
+                poseVerts = s_turretPoseVerts[tp];
+            }
+            draw_studio_model(e->model, e->skin, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, meshLim, poseVerts);
         }
         for (int i = 0; i < vis->numStatic; i++) {
             const StaticProp* sp = &g_staticProps[vis->statics[i].propIdx];
             float amb[3] = { sp->amb[0], sp->amb[1], sp->amb[2] };
-            draw_studio_model(sp->model, sp->skin, proj, &vis->statics[i].mv, amb, v3(1, 1, 1), false, 0);
+            draw_studio_model(sp->model, sp->skin, proj, &vis->statics[i].mv, amb, v3(1, 1, 1), false, 0, NULL);
         }
     }
 
     // 4. High Energy Pellets, Portaling Rockets, Rocket Turret Launcher Pods & GLaDOS Fight / Ending 3D FX
     bool hasThirdPersonFlash = (!drawTranslucent && g_player.hasPortalGun && g_player.gunRecoil > 0.12f);
-    bool anyProj = (g_neurotoxinActive || g_endingPhase != END_NONE || hasThirdPersonFlash);
+    bool drawCh19Fire = (drawTranslucent && strncmp(g_map.name, "testchmb_a_15", 13) == 0 &&
+                         v3_len2(v3_sub(s_frameEye, v3(-1728.0f, 448.0f, -320.0f))) < 1400.0f * 1400.0f);
+    bool drawGlaFire  = (drawTranslucent && strncmp(g_map.name, "escape_02", 9) == 0 &&
+                         v3_len2(v3_sub(s_frameEye, v3(9856.0f, 1344.0f, 305.0f))) < 900.0f * 900.0f);
+    bool anyProj = (g_neurotoxinActive || g_endingPhase != END_NONE || hasThirdPersonFlash || drawCh19Fire || drawGlaFire);
     if (!anyProj) for (int i = 0; i < MAX_ENERGYBALLS; i++) if (g_balls[i].active) { anyProj = true; break; }
     if (!anyProj) for (int i = 0; i < MAX_ROCKETS; i++) if (g_rockets[i].active) { anyProj = true; break; }
-    if (!anyProj) {
+    if (!anyProj && g_turretCount > 0) {
         for (int i = 0; i < g_entCount; i++) {
             const Entity* e = &g_ents[i];
             if (!e->used || e->isTemplate || !e->visible) continue;
-            if (e->kind == ENT_ROCKET_TURRET) {
+            if (e->kind == ENT_ROCKET_TURRET ||
+                (e->kind == ENT_TURRET && (e->turretState == 2 || e->turretState == 6) && e->turretPose == 3)) {
                 anyProj = true; break;
             }
         }
@@ -1002,9 +1113,10 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
             C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
         }
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 1.0f, 0.85f, 0.25f, 1.0f);
         for (int i = 0; i < MAX_ENERGYBALLS; i++) {
             if (!g_balls[i].active) continue;
+            if (g_balls[i].isInfinite) C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 0.18f, 1.0f, 0.35f, 1.0f);
+            else                       C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 1.0f, 0.85f, 0.25f, 1.0f);
             C3D_Mtx m, mv;
             Mtx_Identity(&m);
             Mtx_Translate(&m, g_balls[i].pos.x, g_balls[i].pos.y, g_balls[i].pos.z, true);
@@ -1024,7 +1136,7 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
             C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
         }
         // Distinct armored rocket launcher pod + glowing red eye on every Rocket Turret!
-        for (int i = 0; i < g_entCount; i++) {
+        if (g_turretCount > 0) for (int i = 0; i < g_entCount; i++) {
             const Entity* e = &g_ents[i];
             if (!e->used || e->isTemplate || !e->visible) continue;
             if (e->kind == ENT_ROCKET_TURRET) {
@@ -1050,7 +1162,52 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
                 Mtx_Multiply(&mv, view, &m);
                 C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
                 C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
+            } else if (e->kind == ENT_TURRET && (e->turretState == 2 || e->turretState == 6) && e->turretPose == 3) {
+                Vec3 tFwd, tRight;
+                angles_to_basis(0.0f, e->angles.y, 0.0f, &tFwd, &tRight, NULL);
+                Vec3 base = v3_add(v3_add(e->origin, v3(0.0f, 0.0f, 34.0f)), v3_mul(tFwd, 14.0f));
+                C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 1.0f, 0.82f, 0.24f, 1.0f);
+                for (int side = -1; side <= 1; side += 2) {
+                    Vec3 tip = v3_add(base, v3_mul(tRight, (float)side * 11.0f));
+                    C3D_Mtx m, mv;
+                    Mtx_Identity(&m);
+                    Mtx_Translate(&m, tip.x, tip.y, tip.z, true);
+                    Mtx_Scale(&m, 0.42f, 0.42f, 0.42f);
+                    Mtx_Multiply(&mv, view, &m);
+                    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
+                    C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
+                }
             }
+        }
+
+        // Visible 3D Incinerator Flames (Chamber 19 fire pit & GLaDOS incinerator pit)
+        if (drawCh19Fire || drawGlaFire) {
+                C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
+                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE);
+                C3D_CullFace(GPU_CULL_NONE);
+                float t = g_playTimeSec;
+                int count = drawCh19Fire ? 14 : 6;
+                Vec3 pit = drawCh19Fire ? v3(-1728.0f, 448.0f, -320.0f) : v3(9856.0f, 1344.0f, 305.0f);
+                float spread = drawCh19Fire ? 120.0f : 44.0f;
+                for (int k = 0; k < count; k++) {
+                    float ph = fmodf(t * (1.7f + (float)(k % 4) * 0.4f) + (float)k * 0.41f, 1.0f);
+                    float fx = pit.x + sinf((float)k * 2.399f + t * 0.9f) * spread * (0.35f + 0.65f * (float)((k % 3) + 1) / 3.0f);
+                    float fy = pit.y + cosf((float)k * 2.399f + t * 0.7f) * spread * (0.35f + 0.65f * (float)(((k + 1) % 3) + 1) / 3.0f);
+                    float fz = pit.z - 5.0f + ph * 75.0f;
+                    float sc = (drawCh19Fire ? 2.4f : 1.5f) * (1.0f - ph * 0.55f) * (0.85f + 0.25f * sinf(t * 14.0f + (float)k));
+                    bool inner = ((k & 1) == 0);
+                    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 1.0f, inner ? 0.78f : 0.34f, inner ? 0.16f : 0.04f, 0.85f * (1.0f - ph * 0.65f));
+                    C3D_Mtx m, mv;
+                    Mtx_Identity(&m);
+                    Mtx_Translate(&m, fx, fy, fz, true);
+                    Mtx_Scale(&m, sc, sc, sc * 1.65f);
+                    Mtx_Multiply(&mv, view, &m);
+                    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
+                    C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
+                }
+                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+                C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
+                C3D_CullFace(GPU_CULL_BACK_CCW);
         }
 
         // Translucent 3D Neurotoxin Gas clouds billowing through GLaDOS's chamber!
@@ -1369,7 +1526,7 @@ static void draw_portal_viewmodel(float fovY, float iod, float timeSec) {
 
     C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
     C3D_CullFace(GPU_CULL_BACK_CCW);
-    draw_studio_model(s_viewModel, 0, &vmProj, &mv, s_playerAmb, v3(1, 1, 1), true, 0);
+    draw_studio_model(s_viewModel, 0, &vmProj, &mv, s_playerAmb, v3(1, 1, 1), true, 0, NULL);
 }
 
 // Tighten virtual portal frustum planes to the exact angular aperture of exit portal B!
@@ -1454,6 +1611,7 @@ void render_begin_frame(float timeSec, bool stereoOn, bool allowPortalViews) {
         camYaw += sinf(timeSec * 39.0f) * 1.8f * sh;
         camPitch += cosf(timeSec * 43.0f) * 1.4f * sh;
     }
+    s_frameEye = eye;
     Vec3 fwd, right, up;
     angles_to_basis(camPitch, camYaw, camRoll, &fwd, &right, &up);
 

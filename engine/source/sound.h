@@ -1,4 +1,5 @@
 #pragma once
+#include "math3d.h"
 #include <stdbool.h>
 
 typedef enum {
@@ -24,9 +25,32 @@ typedef enum {
     SND_ELEV_MOVE,
     SND_ELEV_STOP,
     SND_ELEV_CHIME,
+    // Authentic HL2/Portal Sentry Turret SFX
+    SND_TURRET_DEPLOY,
+    SND_TURRET_RETRACT,
     SND_TURRET_PING,
-    SND_TURRET_FIRE,
-    SND_TURRET_TIP,
+    SND_TURRET_SHOOT1,
+    SND_TURRET_SHOOT2,
+    SND_TURRET_SHOOT3,
+    SND_TURRET_DIE,
+    // Authentic Valve Turret Voice Lines (11025Hz PCM16)
+    SND_TURRET_VO_ACTIVE1,
+    SND_TURRET_VO_ACTIVE2,
+    SND_TURRET_VO_ACTIVE3,
+    SND_TURRET_VO_SEARCH1,
+    SND_TURRET_VO_SEARCH2,
+    SND_TURRET_VO_SEARCH3,
+    SND_TURRET_VO_RETIRE1,
+    SND_TURRET_VO_RETIRE2,
+    SND_TURRET_VO_PICKUP1,
+    SND_TURRET_VO_PICKUP2,
+    SND_TURRET_VO_PICKUP3,
+    SND_TURRET_VO_TIPPED1,
+    SND_TURRET_VO_TIPPED2,
+    SND_TURRET_VO_DISABLED1,
+    SND_TURRET_VO_DISABLED2,
+    SND_TURRET_VO_DISABLED3,
+    SND_TURRET_VO_FIZZLER,
     SND_COUNT
 } SoundId;
 
@@ -34,6 +58,7 @@ void sound_init(void);
 void sound_shutdown(void);
 void sound_set_paused(bool paused);
 void sound_play(SoundId id, float volume);
+void sound_play_3d(SoundId id, float baseVol, Vec3 srcPos, float maxDist);
 void sound_set_elevator_moving(bool moving, float volume);
 
 // Streaming background music (.p3b) on NDSP channel 7

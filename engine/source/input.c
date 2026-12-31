@@ -1,5 +1,6 @@
 #include "input.h"
 #include "config.h"
+#include "entity.h"
 #include "math3d.h"
 #include <string.h>
 #include <math.h>
@@ -66,6 +67,7 @@ void input_poll(float dt, bool inMenu) {
     g_input.lookPitch = 0.0f;
     g_input.jumpPressed = g_input.btnJumpPressed;
     g_input.usePressed = g_input.btnUsePressed;
+    g_input.throwPressed = g_input.btnThrowPressed;
     g_input.fireBlue = g_input.btnFireBlue;
     g_input.fireOrange = g_input.btnFireOrange;
     g_input.resetPortals = false;
@@ -87,6 +89,7 @@ void input_poll(float dt, bool inMenu) {
     // Clear one-shot virtual buttons (UI sets them again each frame)
     g_input.btnJumpPressed = false;
     g_input.btnUsePressed = false;
+    g_input.btnThrowPressed = false;
     g_input.btnFireBlue = false;
     g_input.btnFireOrange = false;
     g_input.btnResetView = false;
@@ -107,6 +110,9 @@ void input_poll(float dt, bool inMenu) {
     if (kDown & (KEY_L | KEY_ZL)) g_input.fireBlue = true;
     if (kDown & (KEY_R | KEY_ZR)) g_input.fireOrange = true;
     if (kDown & KEY_SELECT) g_input.resetPortals = true;
+    // Allow throwing held prop by short-holding Use? Wait: instant throw with Y when holding a prop
+    // (or bottom-screen THROW button in all schemes!). Keep Classic Y for look.
+    bool holdingProp = (g_player.heldEnt >= 0);
 
     switch (g_cfg.control_scheme) {
         case CTRL_CLASSIC:
@@ -122,10 +128,15 @@ void input_poll(float dt, bool inMenu) {
             // Also allow New 3DS C-Stick as bonus camera control if touched
             g_input.lookYaw   -= csX * lookRateYaw * 1.15f;
             g_input.lookPitch -= csY * lookRatePitch * 1.15f * ySign;
-            // D-Pad helpers: Up=Jump (hold to keep jumping), Down=Crouch toggle, Left/Right=Use/Grab
+            // D-Pad helpers: Up=Jump (hold), Down=Crouch toggle; when holding prop: Left=Drop, Right=Throw
             if (kHeld & KEY_DUP) g_input.jumpPressed = true;
             if (kDown & KEY_DDOWN) g_input.crouchToggle = !g_input.crouchToggle;
-            if (kDown & (KEY_DRIGHT | KEY_DLEFT)) g_input.usePressed = true;
+            if (holdingProp) {
+                if (kDown & KEY_DLEFT)  g_input.usePressed = true;   // DROP
+                if (kDown & KEY_DRIGHT) g_input.throwPressed = true; // THROW
+            } else {
+                if (kDown & (KEY_DLEFT | KEY_DRIGHT)) g_input.usePressed = true; // USE / GRAB
+            }
             g_input.crouchHeld = g_input.btnCrouchHeld || g_input.crouchToggle;
             break;
         }
@@ -143,12 +154,20 @@ void input_poll(float dt, bool inMenu) {
             // Face buttons for actions (hold Jump to keep jumping)
             if (kHeld & KEY_B) g_input.jumpPressed = true;
             if (kDown & KEY_A) g_input.usePressed = true;
-            if (kDown & KEY_Y) g_input.resetPortals = true;
+            if (kDown & KEY_Y) {
+                if (holdingProp) g_input.throwPressed = true;
+                else g_input.resetPortals = true;
+            }
             g_input.crouchHeld = ((kHeld & KEY_X) != 0) || g_input.btnCrouchHeld || g_input.crouchToggle;
-            // D-Pad backup: Up=Jump (hold), Down=Crouch toggle, Left/Right=Use/Grab
+            // D-Pad backup: Up=Jump (hold), Down=Crouch toggle; when holding prop: Left=Drop, Right=Throw
             if (kHeld & KEY_DUP) g_input.jumpPressed = true;
             if (kDown & KEY_DDOWN) g_input.crouchToggle = !g_input.crouchToggle;
-            if (kDown & (KEY_DRIGHT | KEY_DLEFT)) g_input.usePressed = true;
+            if (holdingProp) {
+                if (kDown & KEY_DLEFT)  g_input.usePressed = true;   // DROP
+                if (kDown & KEY_DRIGHT) g_input.throwPressed = true; // THROW
+            } else {
+                if (kDown & (KEY_DLEFT | KEY_DRIGHT)) g_input.usePressed = true; // USE / GRAB
+            }
             break;
         }
         case CTRL_GYRO: {
@@ -172,9 +191,14 @@ void input_poll(float dt, bool inMenu) {
             if (kHeld & KEY_A) g_input.jumpPressed = true;
             if (kDown & KEY_X) g_input.usePressed = true;
             if (kDown & KEY_Y) g_input.recenterGyro = true;
-            // D-Pad optional yaw trim + Jump/Crouch backup
-            if (kHeld & KEY_DLEFT)  g_input.lookYaw += lookRateYaw * 0.85f;
-            if (kHeld & KEY_DRIGHT) g_input.lookYaw -= lookRateYaw * 0.85f;
+            // D-Pad: when holding prop Left=Drop, Right=Throw; otherwise optional yaw trim + Jump/Crouch backup
+            if (holdingProp) {
+                if (kDown & KEY_DLEFT)  g_input.usePressed = true;   // DROP
+                if (kDown & KEY_DRIGHT) g_input.throwPressed = true; // THROW
+            } else {
+                if (kHeld & KEY_DLEFT)  g_input.lookYaw += lookRateYaw * 0.85f;
+                if (kHeld & KEY_DRIGHT) g_input.lookYaw -= lookRateYaw * 0.85f;
+            }
             if (kHeld & KEY_DUP)    g_input.jumpPressed = true;
             if (kDown & KEY_DDOWN)  g_input.crouchToggle = !g_input.crouchToggle;
             g_input.crouchHeld = ((kHeld & KEY_B) != 0) || g_input.btnCrouchHeld || g_input.crouchToggle;
@@ -189,10 +213,18 @@ void input_poll(float dt, bool inMenu) {
             g_input.lookPitch -= csY * lookRatePitch * 1.25f * ySign;
             if (kHeld & KEY_B) g_input.jumpPressed = true;
             if (kDown & KEY_A) g_input.usePressed = true;
-            if (kDown & KEY_Y) g_input.resetPortals = true;
+            if (kDown & KEY_Y) {
+                if (holdingProp) g_input.throwPressed = true;
+                else g_input.resetPortals = true;
+            }
             if (kHeld & KEY_DUP) g_input.jumpPressed = true;
             if (kDown & KEY_DDOWN) g_input.crouchToggle = !g_input.crouchToggle;
-            if (kDown & (KEY_DRIGHT | KEY_DLEFT)) g_input.usePressed = true;
+            if (holdingProp) {
+                if (kDown & KEY_DLEFT)  g_input.usePressed = true;   // DROP
+                if (kDown & KEY_DRIGHT) g_input.throwPressed = true; // THROW
+            } else {
+                if (kDown & (KEY_DLEFT | KEY_DRIGHT)) g_input.usePressed = true; // USE / GRAB
+            }
             g_input.crouchHeld = ((kHeld & KEY_X) != 0) || g_input.btnCrouchHeld || g_input.crouchToggle;
             break;
         }
@@ -210,7 +242,12 @@ void input_poll(float dt, bool inMenu) {
                 g_input.lookPitch += dy * 0.48f * sens * ySign;
             }
             if ((kHeld & KEY_DUP) || padY > 0.6f) g_input.jumpPressed = true;
-            if (kDown & KEY_DLEFT || kDown & KEY_DRIGHT) g_input.usePressed = true;
+            if (holdingProp) {
+                if (kDown & KEY_DLEFT)  g_input.usePressed = true;   // DROP
+                if (kDown & KEY_DRIGHT) g_input.throwPressed = true; // THROW
+            } else {
+                if (kDown & (KEY_DLEFT | KEY_DRIGHT)) g_input.usePressed = true; // USE / GRAB
+            }
             g_input.crouchHeld = ((kHeld & KEY_DDOWN) != 0) || (padY < -0.6f) || g_input.btnCrouchHeld || g_input.crouchToggle;
             break;
         }

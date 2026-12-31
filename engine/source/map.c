@@ -361,6 +361,10 @@ typedef struct {
     bool checkPortalCarve;
     int entIdx;
     Vec3 entOffset;
+    bool hasRot;
+    Vec3 rotOrigin, rotFwd, rotLeft, rotUp;
+    Vec3 worldStart, worldEnd, worldHalfExt;
+    Vec3 rotWMin, rotWMax;
     TraceResult* tr;
 } TraceCtx;
 
@@ -368,6 +372,10 @@ static void clip_to_brush(const TraceCtx* ctx, int brushIdx) {
     if (brushIdx < 0 || brushIdx >= g_map.numBrushes) return;
     const P3Brush* br = &g_map.brushes[brushIdx];
     if ((br->contents & ctx->mask) == 0) return;
+
+    bool isRay = ctx->hasRot
+        ? (ctx->worldHalfExt.x <= 0.0f && ctx->worldHalfExt.y <= 0.0f && ctx->worldHalfExt.z <= 0.0f)
+        : (ctx->halfExt.x <= 0.0f && ctx->halfExt.y <= 0.0f && ctx->halfExt.z <= 0.0f);
 
     float enterFrac = -1.0f;
     float leaveFrac = 1.0f;
@@ -387,11 +395,24 @@ static void clip_to_brush(const TraceCtx* ctx, int brushIdx) {
         int si = br->firstSide + i;
         if (si < 0 || si >= g_map.numBrushSides) continue;
         const P3BrushSide* side = &g_map.brushSides[si];
+        if (isRay && side->bevel != 0) continue; // Ignore bevel planes on rays (fixes tilted world brushes!)
         const P3Plane* pl = &g_map.planes[side->plane];
 
-        float extDist = fabsf(pl->nx) * ctx->halfExt.x +
-                        fabsf(pl->ny) * ctx->halfExt.y +
-                        fabsf(pl->nz) * ctx->halfExt.z;
+        Vec3 outNorm;
+        float extDist;
+        if (ctx->hasRot) {
+            outNorm = v3_add(v3_mul(ctx->rotFwd, pl->nx),
+                      v3_add(v3_mul(ctx->rotLeft, pl->ny),
+                             v3_mul(ctx->rotUp, pl->nz)));
+            extDist = fabsf(outNorm.x) * ctx->worldHalfExt.x +
+                      fabsf(outNorm.y) * ctx->worldHalfExt.y +
+                      fabsf(outNorm.z) * ctx->worldHalfExt.z;
+        } else {
+            outNorm = v3(pl->nx, pl->ny, pl->nz);
+            extDist = fabsf(pl->nx) * ctx->halfExt.x +
+                      fabsf(pl->ny) * ctx->halfExt.y +
+                      fabsf(pl->nz) * ctx->halfExt.z;
+        }
         float dist = pl->d + extDist;
 
         float d1 = pl->nx * s.x + pl->ny * s.y + pl->nz * s.z - dist;
@@ -399,7 +420,7 @@ static void clip_to_brush(const TraceCtx* ctx, int brushIdx) {
 
         if (d1 <= 0.0f && d1 > maxStartDist) {
             maxStartDist = d1;
-            bestPenNorm = v3(pl->nx, pl->ny, pl->nz);
+            bestPenNorm = outNorm;
             bestPenMat = side->mat;
         }
 
@@ -413,12 +434,49 @@ static void clip_to_brush(const TraceCtx* ctx, int brushIdx) {
             float f = (d1 - 0.03125f) / (d1 - d2);
             if (f > enterFrac) {
                 enterFrac = f;
-                hitNorm = v3(pl->nx, pl->ny, pl->nz);
+                hitNorm = outNorm;
                 hitMat = side->mat;
             }
         } else {
             float f = (d1 + 0.03125f) / (d1 - d2);
             if (f < leaveFrac) leaveFrac = f;
+        }
+    }
+
+    // Exact SAT world-axis clipping for rotated brush submodels against box sweeps:
+    // eliminates the phantom triangular "invisible floor" beak extending in front of tilted 45/60-deg panels!
+    if (ctx->hasRot && !isRay) {
+        const float ws[3] = { ctx->worldStart.x, ctx->worldStart.y, ctx->worldStart.z };
+        const float we[3] = { ctx->worldEnd.x,   ctx->worldEnd.y,   ctx->worldEnd.z };
+        const float wh[3] = { ctx->worldHalfExt.x, ctx->worldHalfExt.y, ctx->worldHalfExt.z };
+        const float wmn[3] = { ctx->rotWMin.x, ctx->rotWMin.y, ctx->rotWMin.z };
+        const float wmx[3] = { ctx->rotWMax.x, ctx->rotWMax.y, ctx->rotWMax.z };
+        for (int ax = 0; ax < 3; ax++) {
+            for (int sg = -1; sg <= 1; sg += 2) {
+                float d1 = (sg > 0) ? (ws[ax] - (wmx[ax] + wh[ax])) : ((wmn[ax] - wh[ax]) - ws[ax]);
+                float d2 = (sg > 0) ? (we[ax] - (wmx[ax] + wh[ax])) : ((wmn[ax] - wh[ax]) - we[ax]);
+                Vec3 axN = v3(ax == 0 ? (float)sg : 0.0f, ax == 1 ? (float)sg : 0.0f, ax == 2 ? (float)sg : 0.0f);
+                if (d1 <= 0.0f && d1 > maxStartDist) {
+                    maxStartDist = d1;
+                    bestPenNorm = axN;
+                    bestPenMat = -1;
+                }
+                if (d2 > 0.0f) getout = true;
+                if (d1 > 0.0f) startout = true;
+                if (d1 > 0.0f && d2 >= d1) return;
+                if (d1 <= 0.0f && d2 <= 0.0f) continue;
+                if (d1 > d2) {
+                    float f = (d1 - 0.03125f) / (d1 - d2);
+                    if (f > enterFrac) {
+                        enterFrac = f;
+                        hitNorm = axN;
+                        hitMat = -1;
+                    }
+                } else {
+                    float f = (d1 + 0.03125f) / (d1 - d2);
+                    if (f < leaveFrac) leaveFrac = f;
+                }
+            }
         }
     }
 
@@ -538,9 +596,73 @@ void map_trace_submodel(int modelIdx, Vec3 offset, Vec3 start, Vec3 end, Vec3 ha
         memset(g_map.brushGen, 0, (size_t)g_map.numBrushes * sizeof(uint32_t));
         g_map.curGen = 1;
     }
-    TraceCtx ctx = { start, end, halfExt, mask, checkPortalCarve, entIdx, offset, tr };
+    TraceCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.start = start; ctx.end = end; ctx.halfExt = halfExt;
+    ctx.mask = mask; ctx.checkPortalCarve = checkPortalCarve;
+    ctx.entIdx = entIdx; ctx.entOffset = offset; ctx.tr = tr;
     Vec3 ls = v3_sub(start, offset);
     Vec3 le = v3_sub(end, offset);
+    trace_node(&ctx, sm->headNode, 0.0f, 1.0f, ls, le);
+}
+
+void map_trace_submodel_rotated(int modelIdx, Vec3 origin, Vec3 fwd, Vec3 left, Vec3 up, Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, int entIdx, TraceResult* tr) {
+    if (!g_map.loaded || modelIdx <= 0 || modelIdx >= g_map.numModels) return;
+    const P3SubModel* sm = &g_map.models[modelIdx];
+
+    // Exact rotated world-space AABB for quick reject AND SAT world-axis clipping
+    Vec3 wMin = v3(1e9f, 1e9f, 1e9f), wMax = v3(-1e9f, -1e9f, -1e9f);
+    for (int cx = 0; cx < 2; cx++)
+        for (int cy = 0; cy < 2; cy++)
+            for (int cz = 0; cz < 2; cz++) {
+                float lx = cx ? sm->mx.x : sm->mn.x;
+                float ly = cy ? sm->mx.y : sm->mn.y;
+                float lz = cz ? sm->mx.z : sm->mn.z;
+                Vec3 wp = v3_add(origin, v3_add(v3_mul(fwd, lx), v3_add(v3_mul(left, ly), v3_mul(up, lz))));
+                wMin = v3_min(wMin, wp);
+                wMax = v3_max(wMax, wp);
+            }
+    Vec3 smin = v3_sub(v3_min(start, end), halfExt);
+    Vec3 smax = v3_add(v3_max(start, end), halfExt);
+    if (smax.x < wMin.x - 1 || smin.x > wMax.x + 1 ||
+        smax.y < wMin.y - 1 || smin.y > wMax.y + 1 ||
+        smax.z < wMin.z - 1 || smin.z > wMax.z + 1) return;
+
+    Vec3 ds = v3_sub(start, origin), de = v3_sub(end, origin);
+    Vec3 ls = v3(v3_dot(ds, fwd), v3_dot(ds, left), v3_dot(ds, up));
+    Vec3 le = v3(v3_dot(de, fwd), v3_dot(de, left), v3_dot(de, up));
+    Vec3 lExt = v3(0, 0, 0);
+    if (halfExt.x > 0.0f || halfExt.y > 0.0f || halfExt.z > 0.0f) {
+        lExt.x = fabsf(fwd.x)  * halfExt.x + fabsf(fwd.y)  * halfExt.y + fabsf(fwd.z)  * halfExt.z;
+        lExt.y = fabsf(left.x) * halfExt.x + fabsf(left.y) * halfExt.y + fabsf(left.z) * halfExt.z;
+        lExt.z = fabsf(up.x)   * halfExt.x + fabsf(up.y)   * halfExt.y + fabsf(up.z)   * halfExt.z;
+    }
+
+    g_map.curGen++;
+    if (g_map.curGen == 0) {
+        memset(g_map.brushGen, 0, (size_t)g_map.numBrushes * sizeof(uint32_t));
+        g_map.curGen = 1;
+    }
+    TraceCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.start = v3_add(origin, ls);
+    ctx.end   = v3_add(origin, le);
+    ctx.halfExt = lExt;
+    ctx.mask = mask;
+    ctx.checkPortalCarve = false;
+    ctx.entIdx = entIdx;
+    ctx.entOffset = origin;
+    ctx.hasRot = true;
+    ctx.rotOrigin = origin;
+    ctx.rotFwd = fwd;
+    ctx.rotLeft = left;
+    ctx.rotUp = up;
+    ctx.worldStart = start;
+    ctx.worldEnd = end;
+    ctx.worldHalfExt = halfExt;
+    ctx.rotWMin = wMin;
+    ctx.rotWMax = wMax;
+    ctx.tr = tr;
     trace_node(&ctx, sm->headNode, 0.0f, 1.0f, ls, le);
 }
 
@@ -561,7 +683,11 @@ TraceResult map_trace_box(Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, boo
         g_map.curGen = 1;
     }
 
-    TraceCtx ctx = { start, end, halfExt, mask, checkPortalCarve, -1, v3(0, 0, 0), &tr };
+    TraceCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.start = start; ctx.end = end; ctx.halfExt = halfExt;
+    ctx.mask = mask; ctx.checkPortalCarve = checkPortalCarve;
+    ctx.entIdx = -1; ctx.entOffset = v3(0, 0, 0); ctx.tr = &tr;
     trace_node(&ctx, g_map.models[0].headNode, 0.0f, 1.0f, start, end);
 
     // Also trace active brush entities (doors, platforms, elevators, toggleable walls)

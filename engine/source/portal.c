@@ -178,11 +178,15 @@ static void trace_portal_surface(Vec3 start, Vec3 end, TraceResult* outTr, int* 
 
 static bool portal_fits_at(Vec3 surfacePos, Vec3 normal, Vec3 right, Vec3 up, int selfId) {
     // Check 4 perimeter points sit on a portalable surface with matching normal and clear space in front
+    // For tilted panels (e.g. 45/60-deg panels in Ch 12/18/E1), use a slightly tighter probe radius
+    // so valid shots near panel borders aren't rejected.
+    bool isTilted = (fabsf(normal.z) > 0.15f && fabsf(normal.z) < 0.92f);
+    float probeScale = isTilted ? 0.65f : 0.75f;
     const float offs[4][2] = {
-        { PORTAL_HALF_W * 0.75f, 0 },
-        { -PORTAL_HALF_W * 0.75f, 0 },
-        { 0, PORTAL_HALF_H * 0.75f },
-        { 0, -PORTAL_HALF_H * 0.75f },
+        { PORTAL_HALF_W * probeScale, 0 },
+        { -PORTAL_HALF_W * probeScale, 0 },
+        { 0, PORTAL_HALF_H * probeScale },
+        { 0, -PORTAL_HALF_H * probeScale },
     };
     for (int i = 0; i < 4; i++) {
         Vec3 pt = v3_add(surfacePos, v3_add(v3_mul(right, offs[i][0]), v3_mul(up, offs[i][1])));
@@ -373,12 +377,14 @@ bool portal_should_carve_hit(Vec3 hitPos, Vec3 hitNormal, Vec3 halfExt) {
     for (int i = 0; i < 2; i++) {
         const Portal* p = &g_portals[i];
         if (!p->active) continue;
-        // Normal aligns with portal wall/floor normal
-        if (v3_dot(hitNormal, p->normal) < 0.7f) continue;
+        bool isTilted = (fabsf(p->normal.z) > 0.15f && fabsf(p->normal.z) < 0.92f);
+        float minDot = isTilted ? 0.55f : 0.7f;
+        // Normal aligns with portal wall/floor/tilted normal
+        if (v3_dot(hitNormal, p->normal) < minDot) continue;
         float dist = v3_dot(v3_sub(hitPos, p->surfacePos), p->normal);
         float maxExt = fabsf(p->normal.x) * halfExt.x + fabsf(p->normal.y) * halfExt.y + fabsf(p->normal.z) * halfExt.z;
         if (dist > maxExt + 20.0f || dist < -52.0f) continue;
-        if (point_within_portal_oval(p, hitPos, 6.0f, 6.0f)) return true;
+        if (point_within_portal_oval(p, hitPos, isTilted ? 8.0f : 6.0f, isTilted ? 10.0f : 6.0f)) return true;
     }
     return false;
 }
@@ -418,11 +424,12 @@ bool portal_rotated_ent_is_carved(int entIdx, Vec3 pos, Vec3 halfExt, Vec3 world
     for (int i = 0; i < 2; i++) {
         const Portal* p = &g_portals[i];
         if (!p->active) continue;
+        bool isTilted = (fabsf(p->normal.z) > 0.15f && fabsf(p->normal.z) < 0.92f);
         float dist = v3_dot(v3_sub(pos, p->surfacePos), p->normal);
         float maxExt = fabsf(p->normal.x) * halfExt.x + fabsf(p->normal.y) * halfExt.y + fabsf(p->normal.z) * halfExt.z;
         if (dist > maxExt + 16.0f || dist < -52.0f) continue;
-        if (!point_within_portal_oval(p, pos, 6.0f, 6.0f)) continue;
-        if (p->attachedEnt == entIdx || v3_dot(worldNorm, p->normal) > 0.7f) return true;
+        if (!point_within_portal_oval(p, pos, isTilted ? 8.0f : 6.0f, isTilted ? 10.0f : 6.0f)) continue;
+        if (p->attachedEnt == entIdx || v3_dot(worldNorm, p->normal) > (isTilted ? 0.55f : 0.7f)) return true;
     }
     return false;
 }
@@ -532,23 +539,27 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
                      v3_add(v3_mul(b->right, tRight), v3_mul(b->up, tUp)));
             speedOut = normSpd;
         }
-        // Preserve real momentum on floor-to-floor loops (no free 260 u/s bounce boost!), only keeping
-        // a tiny 80 u/s clearance pop so players/cubes don't re-enter immediately at rest.
+        // Preserve real momentum on floor-to-floor loops (ZERO phantom energy gain: subtract exact gained potential energy
+        // 2*g*dh if exit center is higher than entry center, plus strict damping cap!)
         if (isPlayer && !floorToFloor && b->normal.z > 0.5f && speedOut < 200.0f && speedOut > 120.0f) {
             newVel = v3_add(newVel, v3_mul(b->normal, 200.0f - speedOut));
-        } else if (isPlayer && speedOut < 80.0f) {
+        } else if (isPlayer && speedOut < 80.0f && !floorToFloor) {
             newVel = v3_add(newVel, v3_mul(b->normal, 80.0f - speedOut));
-        } else if (!isPlayer && b->normal.z > 0.5f && speedOut < 80.0f) {
+        } else if (!isPlayer && b->normal.z > 0.5f && speedOut < 80.0f && !floorToFloor) {
             newVel = v3_add(newVel, v3_mul(b->normal, 80.0f - speedOut));
         }
-        // Slight damping on pure floor-to-floor loops so entering slightly above the floor plane never compounds speed
         if (isPlayer && floorToFloor) {
-            float capSpd = v3_len(*vel) * 0.96f;
-            float outSpd = v3_len(newVel);
-            if (outSpd > capSpd && outSpd > 120.0f) {
-                float target = fmaxf(capSpd, 120.0f);
-                newVel = v3_mul(newVel, target / outSpd);
+            float dh = newPos.z - pos->z;
+            if (dh > 0.0f && newVel.z > 0.0f) {
+                float vz2 = newVel.z * newVel.z - 2.0f * 600.0f * dh;
+                newVel.z = (vz2 > 0.0f) ? sqrtf(vz2) : 0.0f;
             }
+            float capSpd = v3_len(*vel) * 0.92f;
+            float outSpd = v3_len(newVel);
+            if (outSpd > capSpd && outSpd > 1.0f) {
+                newVel = v3_mul(newVel, capSpd / outSpd);
+            }
+            if (newVel.z < 45.0f) newVel.z = 45.0f; // minimal clearance hop only (strictly cannot loop infinitely higher!)
         }
 
         // Clamp extreme terminal velocity

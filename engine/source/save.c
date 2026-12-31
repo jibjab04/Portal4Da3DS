@@ -355,6 +355,8 @@ bool save_write_slot(int slot) {
             sb_appendf(&sb, "clone=1\n");
             sb_appendf(&sb, "name=%s\n", e->targetname);
             sb_appendf(&sb, "base=%.2f %.2f %.2f\n", e->baseOrigin.x, e->baseOrigin.y, e->baseOrigin.z);
+            sb_appendf(&sb, "he=%.2f %.2f %.2f\n", e->halfExt.x, e->halfExt.y, e->halfExt.z);
+            sb_appendf(&sb, "bc=%.2f %.2f %.2f\n", e->bboxCenter.x, e->bboxCenter.y, e->bboxCenter.z);
         }
         sb_appendf(&sb, "en=%d\n", e->enabled ? 1 : 0);
         sb_appendf(&sb, "vis=%d\n", e->visible ? 1 : 0);
@@ -389,6 +391,10 @@ bool save_write_slot(int slot) {
         }
         if (e->motionDisabled) sb_appendf(&sb, "mot=1\n");
         if (e->tipped) sb_appendf(&sb, "tip=1\n");
+        if (e->kind == ENT_TURRET) {
+            sb_appendf(&sb, "tstate=%d\ntpose=%d\n", (int)e->turretState, (int)e->turretPose);
+        }
+        if (e->isGladosCore) sb_appendf(&sb, "ct=%d\n", (int)e->coreType);
         if (e->scenePlaying) sb_appendf(&sb, "scn=1\n");
         if (e->skin != 0) sb_appendf(&sb, "skin=%d\n", e->skin);
         if (e->locked) sb_appendf(&sb, "lock=1\n");
@@ -438,6 +444,7 @@ bool save_write_slot(int slot) {
         sb_appendf(&sb, "pos=%.2f %.2f %.2f\n", g_balls[i].pos.x, g_balls[i].pos.y, g_balls[i].pos.z);
         sb_appendf(&sb, "vel=%.2f %.2f %.2f\n", g_balls[i].vel.x, g_balls[i].vel.y, g_balls[i].vel.z);
         sb_appendf(&sb, "life=%.2f\n", g_balls[i].life);
+        if (g_balls[i].isInfinite) sb_appendf(&sb, "inf=1\n");
         if (lKey) sb_appendf(&sb, "lk=%08X\n", (unsigned)lKey);
     }
     for (int i = 0; i < MAX_ROCKETS; i++) {
@@ -529,6 +536,11 @@ typedef struct {
     bool hasMot; bool mot;
     bool hasTip; bool tip;
     bool hasScn; bool scn;
+    bool hasHe; Vec3 he;
+    bool hasBc; Vec3 bc;
+    bool hasTState; int tstate;
+    bool hasTPose; int tpose;
+    bool hasCt; int ct;
 } SavedEntRec;
 
 static bool s_seenEnt[MAX_ENTITIES];
@@ -594,6 +606,8 @@ static void apply_ent_record(const SavedEntRec* r) {
     }
     if (r->hasPos) e->origin = r->pos;
     if (r->hasAng) e->angles = r->ang;
+    if (r->hasHe && !e->tipped) e->halfExt = r->he;
+    if (r->hasBc && !e->tipped) e->bboxCenter = r->bc;
     if (r->hasProg) e->progress = r->prog;
     if (r->hasTProg) e->targetProg = r->tprog;
     if (e->kind == ENT_FUNC_DOOR && strstr(e->targetname, "move_flippy_turret_door") != NULL) {
@@ -632,6 +646,17 @@ static void apply_ent_record(const SavedEntRec* r) {
         e->halfExt = v3(16.0f, 16.0f, 14.0f);
         e->bboxCenter = v3(0.0f, 0.0f, 14.0f);
     }
+    if (e->kind == ENT_TURRET) {
+        if (e->tipped) {
+            e->turretState = 7;
+            e->turretPose = 0;
+            e->skin = 1;
+        } else {
+            if (r->hasTState) e->turretState = (uint8_t)r->tstate;
+            if (r->hasTPose) e->turretPose = (uint8_t)r->tpose;
+        }
+    }
+    if (r->hasCt && e->isGladosCore) e->coreType = (int8_t)r->ct;
     if (r->hasScn && r->scn && e->kind == ENT_CHOREO_SCENE) {
         e->scenePlaying = true;
         e->sceneHasAudio = false; // will finish naturally and fire OnCompletion so mid-scene saves never stall!
@@ -743,7 +768,7 @@ bool save_load_slot(int slot) {
     SavedEntRec curEnt;
     memset(&curEnt, 0, sizeof(curEnt));
     typedef struct { char tgt[64], inp[48], prm[64]; float tm; uint32_t sk, ak; bool active; } SavedIoRec;
-    typedef struct { Vec3 pos, vel; float life; uint32_t lk; bool active; } SavedBallRec;
+    typedef struct { Vec3 pos, vel; float life; uint32_t lk; bool inf; bool active; } SavedBallRec;
     typedef struct { uint32_t ek; EntOutput eo; bool active; } SavedDynOutRec;
     SavedIoRec curIo;
     memset(&curIo, 0, sizeof(curIo));
@@ -781,6 +806,8 @@ bool save_load_slot(int slot) {
                         g_balls[b].pos = curBall.pos;
                         g_balls[b].vel = curBall.vel;
                         g_balls[b].life = curBall.life > 0.5f ? curBall.life : 8.0f;
+                        g_balls[b].isInfinite = curBall.inf;
+                        g_balls[b].propBounceCooldown = 0.0f;
                         g_balls[b].launcherEnt = lIdx;
                         break;
                     }
@@ -872,6 +899,11 @@ bool save_load_slot(int slot) {
                     else if (strcmp(k, "par") == 0) { curEnt.hasPar = true; curEnt.parKey = (uint32_t)strtoul(v, NULL, 16); }
                     else if (strcmp(k, "mot") == 0) { curEnt.hasMot = true; curEnt.mot = atoi(v) != 0; }
                     else if (strcmp(k, "tip") == 0) { curEnt.hasTip = true; curEnt.tip = atoi(v) != 0; }
+                    else if (strcmp(k, "tstate") == 0) { curEnt.hasTState = true; curEnt.tstate = atoi(v); }
+                    else if (strcmp(k, "tpose") == 0) { curEnt.hasTPose = true; curEnt.tpose = atoi(v); }
+                    else if (strcmp(k, "ct") == 0) { curEnt.hasCt = true; curEnt.ct = atoi(v); }
+                    else if (strcmp(k, "he") == 0) { curEnt.hasHe = true; sscanf(v, "%f %f %f", &curEnt.he.x, &curEnt.he.y, &curEnt.he.z); }
+                    else if (strcmp(k, "bc") == 0) { curEnt.hasBc = true; sscanf(v, "%f %f %f", &curEnt.bc.x, &curEnt.bc.y, &curEnt.bc.z); }
                     else if (strcmp(k, "scn") == 0) { curEnt.hasScn = true; curEnt.scn = atoi(v) != 0; }
                 } else if (sec == SEC_IO) {
                     if (strcmp(k, "tgt") == 0) strncpy(curIo.tgt, v, sizeof(curIo.tgt) - 1);
@@ -884,6 +916,7 @@ bool save_load_slot(int slot) {
                     if (strcmp(k, "pos") == 0) sscanf(v, "%f %f %f", &curBall.pos.x, &curBall.pos.y, &curBall.pos.z);
                     else if (strcmp(k, "vel") == 0) sscanf(v, "%f %f %f", &curBall.vel.x, &curBall.vel.y, &curBall.vel.z);
                     else if (strcmp(k, "life") == 0) curBall.life = strtof(v, NULL);
+                    else if (strcmp(k, "inf") == 0) curBall.inf = atoi(v) != 0;
                     else if (strcmp(k, "lk") == 0) curBall.lk = (uint32_t)strtoul(v, NULL, 16);
                 } else if (sec == SEC_ROCKET) {
                     if (strcmp(k, "pos") == 0) sscanf(v, "%f %f %f", &curRocket.pos.x, &curRocket.pos.y, &curRocket.pos.z);
@@ -921,6 +954,8 @@ bool save_load_slot(int slot) {
                 g_balls[b].pos = curBall.pos;
                 g_balls[b].vel = curBall.vel;
                 g_balls[b].life = curBall.life > 0.5f ? curBall.life : 8.0f;
+                g_balls[b].isInfinite = curBall.inf;
+                g_balls[b].propBounceCooldown = 0.0f;
                 g_balls[b].launcherEnt = lIdx;
                 break;
             }

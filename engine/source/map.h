@@ -138,3 +138,4 @@ TraceResult map_trace_ray(Vec3 start, Vec3 end, uint32_t mask);
 
 // Helper used by entity system to trace against a specific submodel (e.g. func_door/func_brush)
 void map_trace_submodel(int modelIdx, Vec3 offset, Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, int entIdx, bool checkPortalCarve, TraceResult* tr);
+void map_trace_submodel_rotated(int modelIdx, Vec3 origin, Vec3 fwd, Vec3 left, Vec3 up, Vec3 start, Vec3 end, Vec3 halfExt, uint32_t mask, int entIdx, TraceResult* tr);
