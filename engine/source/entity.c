@@ -521,13 +521,13 @@ static void spawn_from_template(Entity* tpl, bool useMaker, Vec3 makerOrigin, Ve
 
             int dstIdx = -1;
             if (singleCube && src->isCube && !src->isGladosCore && src->targetname[0]) {
-            // Prevent a cube dropper from ever stacking duplicate live cubes on fizzle/double-trigger!
+            // Prevent a cube dropper from ever stacking duplicate live cubes right at the spawn mouth!
             Vec3 spawnPos = useMaker ? makerOrigin : src->origin;
             for (int k = 0; k < g_entCount; k++) {
                 Entity* ex = &g_ents[k];
                 if (!ex->used || ex->isTemplate || !ex->isCube || ex->isGladosCore) continue;
                 if (ex->isClone && stricmp_p3(ex->targetname, src->targetname) == 0 &&
-                    v3_dist(ex->baseOrigin, spawnPos) < 24.0f) {
+                    v3_dist(ex->origin, spawnPos) < 48.0f) {
                     return;
                 }
             }
@@ -4318,6 +4318,30 @@ void entity_update(float dt) {
                 } else {
                     e->sleepTimer = 0.0f;
                 }
+                // Fire OnOutOfWorld if a physics cube/prop falls out of the map into the void!
+                if (e->origin.z < -2200.0f && !e->isGladosCore) {
+                    bool hasOow = false;
+                    for (int oi = 0; oi < e->numOutputs; oi++) {
+                        if (stricmp_p3(g_outPool[e->firstOutput + oi].event, "OnOutOfWorld") == 0) {
+                            hasOow = true;
+                            break;
+                        }
+                    }
+                    entity_fire_output_ex(e, "OnOutOfWorld", NULL, i);
+                    if (hasOow) {
+                        e->used = false;
+                        e->visible = false;
+                        e->solid = false;
+                        e->enabled = false;
+                        rebuild_fast_indices();
+                    } else {
+                        e->origin = e->baseOrigin;
+                        e->vel = v3(0, 0, 0);
+                        e->sleeping = false;
+                        e->sleepTimer = 0.0f;
+                        e->onGround = false;
+                    }
+                }
             }
             // Authentic Valve Portal 1 Sentry Turret State Machine:
             // 0=IDLE, 1=DEPLOYING, 2=FIRING, 3=SEARCHING, 4=RETRACTING, 5=PICKED_UP, 6=TIPPED_PANIC, 7=DEAD
@@ -4647,6 +4671,16 @@ void entity_update(float dt) {
                 entity_fire_output_ex(e, "OnEndTouch", NULL, (int)e->lastTouchEnt);
                 entity_fire_output_ex(e, "OnEndTouchAll", NULL, (int)e->lastTouchEnt);
                 e->lastTouchEnt = -1;
+                // Disarm any stale one-shot !activator:kill AddOutput on escape_01 trigger_detect_box
+                // so a missed errant-box kill never lingers and murders the next cube that enters!
+                if (stricmp_p3(e->targetname, "trigger_detect_box") == 0) {
+                    for (int di = 0; di < s_dynOutCount; di++) {
+                        if (s_dynOuts[di].entIdx == i &&
+                            stricmp_p3(s_dynOuts[di].out.input, "kill") == 0) {
+                            s_dynOuts[di].out.fired = true;
+                        }
+                    }
+                }
             }
         } else if (e->kind == ENT_TRIGGER_CLEANSER && e->enabled) {
             Vec3 c = brush_center(e);
@@ -5318,5 +5352,34 @@ void entity_update(float dt) {
         }
     } else {
         g_screenShake = 0.0f;
+    }
+
+    // escape_01 broken-tube cube watchdog: once any glass chute segment is blown open
+    // (tracknode_boxtube_2..5 has useAltPath), guarantee there is ALWAYS either a live
+    // physics "box" or a "box_tracktrain_1" delivering one — never permanently despawned!
+    {
+        static float s_e1BoxWatchTimer = 0.0f;
+        bool tubeBroken = false;
+        bool hasBoxOrTrain = false;
+        for (int i = 0; i < g_entCount; i++) {
+            const Entity* e = &g_ents[i];
+            if (!e->used || e->isTemplate) continue;
+            if (e->kind == ENT_PATH_TRACK && e->useAltPath &&
+                strncmp(e->targetname, "tracknode_boxtube_", 18) == 0) {
+                tubeBroken = true;
+            } else if ((e->isCube && e->isClone && stricmp_p3(e->targetname, "box") == 0) ||
+                       (e->kind == ENT_FUNC_TRACKTRAIN && stricmp_p3(e->targetname, "box_tracktrain_1") == 0)) {
+                hasBoxOrTrain = true;
+            }
+        }
+        if (tubeBroken && !hasBoxOrTrain) {
+            s_e1BoxWatchTimer += dt;
+            if (s_e1BoxWatchTimer >= 1.5f) {
+                s_e1BoxWatchTimer = 0.0f;
+                entity_queue_input("relay_make_tracktrain_box", "Trigger", "", 0.0f);
+            }
+        } else {
+            s_e1BoxWatchTimer = 0.0f;
+        }
     }
 }
