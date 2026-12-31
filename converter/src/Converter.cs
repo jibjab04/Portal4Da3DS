@@ -16,6 +16,7 @@ namespace Portal3DS
         public int ModelTextureSize = 64;
         public bool IncludeAdvanced = false;
         public bool BuildCia = true;
+        public bool RecordEndings = false;
         public string OnlyMap = null; // debug: convert a single map
     }
 
@@ -219,6 +220,42 @@ namespace Portal3DS
                         log("  Exported Valve intro video (media/valve_intro.p3v)");
                     if (ValveIntroExporter.ExportAudio(valveBik, Path.Combine(sd, "music", "valve_intro.p3b"), log))
                         log("  Exported Valve intro audio (music/valve_intro.p3b)");
+                }
+
+                // Optional user-supplied pre-rendered ending videos (ending_surface / ending_cake)
+                // Place MP4/MKV/WEBM/MOV/AVI/BIK next to PortalConverter.exe, in media\, or in <OutputDir>\custom_media\
+                string[] endClipNames = new string[] { "ending_surface", "ending_cake" };
+                string[] endClipExts = new string[] { ".mp4", ".mkv", ".webm", ".mov", ".avi", ".bik" };
+                string[] endSearchDirs = new string[] {
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "media"),
+                    AppDomain.CurrentDomain.BaseDirectory,
+                    Path.Combine(opt.OutputDir, "custom_media")
+                };
+                foreach (string clipName in endClipNames)
+                {
+                    string foundClip = null;
+                    foreach (string dir in endSearchDirs)
+                    {
+                        foreach (string ext in endClipExts)
+                        {
+                            string cand = Path.Combine(dir, clipName + ext);
+                            if (File.Exists(cand)) { foundClip = cand; break; }
+                        }
+                        if (foundClip != null) break;
+                    }
+                    if (foundClip != null)
+                    {
+                        if (ValveIntroExporter.ExportVideo(foundClip, Path.Combine(sd, "media", clipName + ".p3v"), log, 256, 144, 15))
+                            log("  Exported optional ending video (media/" + clipName + ".p3v)");
+                        if (ValveIntroExporter.ExportAudio(foundClip, Path.Combine(sd, "music", clipName + ".p3b"), log))
+                            log("  Exported optional ending audio (music/" + clipName + ".p3b)");
+                    }
+                }
+                if (opt.RecordEndings &&
+                    (!File.Exists(Path.Combine(sd, "media", "ending_surface.p3v")) ||
+                     !File.Exists(Path.Combine(sd, "media", "ending_cake.p3v"))))
+                {
+                    EndingRecorder.RecordAndExport(opt.PortalDir, sd, log);
                 }
 
                 progress(step++, total);
@@ -519,101 +556,170 @@ namespace Portal3DS
 
     public static class ValveIntroExporter
     {
-        static byte[] RunFfmpegStdout(string args)
+        static int ReadExact(Stream s, byte[] buf, int count)
         {
-            string ff = CiaBuilder.FindFfmpeg(AppDomain.CurrentDomain.BaseDirectory);
-            var psi = new System.Diagnostics.ProcessStartInfo(ff, args)
+            int total = 0;
+            while (total < count)
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using (var p = System.Diagnostics.Process.Start(psi))
-            using (var ms = new MemoryStream())
-            {
-                var errTask = p.StandardError.ReadToEndAsync();
-                p.StandardOutput.BaseStream.CopyTo(ms);
-                p.WaitForExit();
-                errTask.Wait();
-                return p.ExitCode == 0 ? ms.ToArray() : null;
+                int n = s.Read(buf, total, count - total);
+                if (n <= 0) break;
+                total += n;
             }
+            return total;
         }
 
-        public static bool ExportVideo(string bikPath, string outPath, Action<string> log)
+        public static bool ExportVideo(string srcPath, string outPath, Action<string> log, int w = 256, int h = 192, int fps = 15, string extraInputArgs = null, string trimDuration = null)
         {
             try
             {
-                const int W = 256, H = 192, FPS = 15;
-                byte[] raw = RunFfmpegStdout(string.Format(
-                    "-v error -i \"{0}\" -vf \"fps={1},scale={2}:{3}:flags=lanczos\" -f rawvideo -pix_fmt rgb24 -",
-                    bikPath, FPS, W, H));
-                if (raw == null) return false;
-                int frameBytes = W * H * 3;
-                int nframes = raw.Length / frameBytes;
-                if (nframes <= 0) return false;
+                string ff = CiaBuilder.FindFfmpeg(AppDomain.CurrentDomain.BaseDirectory);
+                string inPrefix = string.IsNullOrEmpty(extraInputArgs) ? "" : (extraInputArgs.Trim() + " ");
+                string trimArg = string.IsNullOrEmpty(trimDuration) ? "" : ("-t " + trimDuration.Trim() + " ");
+                string args = string.Format(
+                    "-v error {0}-i \"{1}\" {2}-vf \"fps={3},scale={4}:{5}:flags=lanczos\" -f rawvideo -pix_fmt rgb24 -",
+                    inPrefix, srcPath, trimArg, fps, w, h);
 
                 int[] morton = new int[64];
                 for (int y = 0; y < 8; y++)
                     for (int x = 0; x < 8; x++)
                         morton[y * 8 + x] = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3);
-                int[] dstIdx = new int[W * H];
-                for (int y = 0; y < H; y++)
+                int[] dstIdx = new int[w * h];
+                for (int y = 0; y < h; y++)
                 {
-                    int rowOff = (y >> 3) * (W >> 3);
+                    int rowOff = (y >> 3) * (w >> 3);
                     int my = y & 7;
-                    for (int x = 0; x < W; x++)
-                        dstIdx[y * W + x] = (rowOff + (x >> 3)) * 64 + morton[my * 8 + (x & 7)];
+                    for (int x = 0; x < w; x++)
+                        dstIdx[y * w + x] = (rowOff + (x >> 3)) * 64 + morton[my * 8 + (x & 7)];
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                int frameBytes = w * h * 3;
+                byte[] frameBuf = new byte[frameBytes];
+                byte[] tiled = new byte[w * h * 2];
+                int nframes = 0;
+
+                var psi = new System.Diagnostics.ProcessStartInfo(ff, args)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (var p = System.Diagnostics.Process.Start(psi))
                 using (var fs = File.Create(outPath))
                 using (var bw = new BinaryWriter(fs))
                 {
+                    var errTask = p.StandardError.ReadToEndAsync();
                     bw.Write(Encoding.ASCII.GetBytes("P3V1"));
-                    bw.Write(W); bw.Write(H); bw.Write(FPS); bw.Write(nframes);
-                    byte[] tiled = new byte[W * H * 2];
-                    for (int fi = 0; fi < nframes; fi++)
+                    bw.Write(w); bw.Write(h); bw.Write(fps); bw.Write(0);
+
+                    Stream stdout = p.StandardOutput.BaseStream;
+                    while (true)
                     {
-                        int b0 = fi * frameBytes;
-                        for (int pi = 0; pi < W * H; pi++)
+                        int got = ReadExact(stdout, frameBuf, frameBytes);
+                        if (got < frameBytes) break;
+                        for (int pi = 0; pi < w * h; pi++)
                         {
-                            int o = b0 + pi * 3;
-                            int c = ((raw[o] >> 3) << 11) | ((raw[o + 1] >> 2) << 5) | (raw[o + 2] >> 3);
+                            int o = pi * 3;
+                            int c = ((frameBuf[o] >> 3) << 11) | ((frameBuf[o + 1] >> 2) << 5) | (frameBuf[o + 2] >> 3);
                             int di = dstIdx[pi] * 2;
                             tiled[di] = (byte)(c & 0xFF);
                             tiled[di + 1] = (byte)((c >> 8) & 0xFF);
                         }
                         bw.Write(tiled);
+                        nframes++;
                     }
+                    p.WaitForExit();
+                    errTask.Wait();
+                    if (p.ExitCode != 0 || nframes <= 0)
+                    {
+                        fs.Close();
+                        try { File.Delete(outPath); } catch { }
+                        return false;
+                    }
+                    fs.Seek(16, SeekOrigin.Begin);
+                    bw.Write(nframes);
                 }
                 return true;
             }
-            catch (Exception ex) { if (log != null) log("  Warning: valve_intro.p3v skipped (" + ex.Message + ")"); return false; }
+            catch (Exception ex) { if (log != null) log("  Warning: " + Path.GetFileName(outPath) + " skipped (" + ex.Message + ")"); return false; }
         }
 
-        public static bool ExportAudio(string bikPath, string outPath, Action<string> log)
+        public static bool ExportAudio(string srcPath, string outPath, Action<string> log, string trimDuration = null)
         {
             try
             {
                 const int RATE = 22050;
-                byte[] pcm = RunFfmpegStdout(string.Format(
-                    "-v error -i \"{0}\" -vn -ac 1 -ar {1} -f s16le -",
-                    bikPath, RATE));
-                if (pcm == null || pcm.Length < 4) return false;
-                int nsamples = pcm.Length / 2;
+                string ff = CiaBuilder.FindFfmpeg(AppDomain.CurrentDomain.BaseDirectory);
+                string trimArg = string.IsNullOrEmpty(trimDuration) ? "" : ("-t " + trimDuration.Trim() + " ");
+                string args = string.Format(
+                    "-v error -i \"{0}\" {1}-vn -ac 1 -ar {2} -f s16le -",
+                    srcPath, trimArg, RATE);
+
                 Directory.CreateDirectory(Path.GetDirectoryName(outPath));
+                byte[] chunk = new byte[65536];
+                long totalBytes = 0;
+                bool carry = false;
+                byte carryByte = 0;
+
+                var psi = new System.Diagnostics.ProcessStartInfo(ff, args)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (var p = System.Diagnostics.Process.Start(psi))
                 using (var fs = File.Create(outPath))
                 using (var bw = new BinaryWriter(fs))
                 {
+                    var errTask = p.StandardError.ReadToEndAsync();
                     bw.Write(Encoding.ASCII.GetBytes("P3B1"));
                     bw.Write(RATE);
+                    bw.Write(0);
+
+                    Stream stdout = p.StandardOutput.BaseStream;
+                    while (true)
+                    {
+                        int n = stdout.Read(chunk, 0, chunk.Length);
+                        if (n <= 0) break;
+                        int pos = 0;
+                        if (carry)
+                        {
+                            bw.Write(carryByte);
+                            bw.Write(chunk[0]);
+                            totalBytes += 2;
+                            pos = 1;
+                            carry = false;
+                        }
+                        int rem = n - pos;
+                        int even = rem & ~1;
+                        if (even > 0)
+                        {
+                            fs.Write(chunk, pos, even);
+                            totalBytes += even;
+                        }
+                        if ((rem & 1) != 0)
+                        {
+                            carry = true;
+                            carryByte = chunk[pos + even];
+                        }
+                    }
+                    p.WaitForExit();
+                    errTask.Wait();
+                    int nsamples = (int)(totalBytes / 2);
+                    if (p.ExitCode != 0 || nsamples < 2)
+                    {
+                        fs.Close();
+                        try { File.Delete(outPath); } catch { }
+                        return false;
+                    }
+                    fs.Seek(8, SeekOrigin.Begin);
                     bw.Write(nsamples);
-                    bw.Write(pcm, 0, nsamples * 2);
                 }
                 return true;
             }
-            catch (Exception ex) { if (log != null) log("  Warning: valve_intro.p3b skipped (" + ex.Message + ")"); return false; }
+            catch (Exception ex) { if (log != null) log("  Warning: " + Path.GetFileName(outPath) + " skipped (" + ex.Message + ")"); return false; }
         }
     }
 }

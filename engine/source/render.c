@@ -993,14 +993,20 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
             const P3Chunk* ch = &g_map.chunks[sm->firstChunk + k];
             const P3MapMat* mat = (ch->mat < g_map.numMats) ? &g_map.mats[ch->mat] : NULL;
             uint32_t fl = mat ? mat->flags : 0;
-            bool bTrans = ((fl & (MAT_TRANSLUCENT | MAT_ADDITIVE | MAT_GLASS | MAT_WATER)) != 0);
+            bool bTrans = e->isBreakable || ((fl & (MAT_TRANSLUCENT | MAT_ADDITIVE | MAT_GLASS | MAT_WATER)) != 0);
             if (bTrans && !drawTranslucent) continue;
             if (bTrans) {
                 C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
                 C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
-                C3D_CullFace((fl & MAT_NOCULL) ? GPU_CULL_NONE : GPU_CULL_BACK_CCW);
-                float alpha = (fl & MAT_GLASS) ? 0.35f : 0.85f;
-                C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, mat->r / 255.0f, mat->g / 255.0f, mat->b / 255.0f, alpha);
+                if (e->isBreakable) {
+                    // Make rocket-breakable glass clearly stand out as crisp bright light-blue glass!
+                    C3D_CullFace(GPU_CULL_NONE);
+                    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 0.35f, 0.78f, 1.0f, 0.62f);
+                } else {
+                    C3D_CullFace((fl & MAT_NOCULL) ? GPU_CULL_NONE : GPU_CULL_BACK_CCW);
+                    float alpha = (fl & MAT_GLASS) ? 0.35f : 0.85f;
+                    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, mat ? mat->r / 255.0f : 1.0f, mat ? mat->g / 255.0f : 1.0f, mat ? mat->b / 255.0f : 1.0f, alpha);
+                }
             } else {
                 C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
                 C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
@@ -1013,7 +1019,7 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
                 else if (mat->tex) bt = &mat->tex->tex;
             }
             C3D_TexBind(0, bt);
-            if (fl & MAT_UNLIT) C3D_TexBind(1, tex_white());
+            if ((fl & MAT_UNLIT) || e->isBreakable) C3D_TexBind(1, tex_white());
             else if (g_map.lmTex && ch->lmPage < g_map.numLmPages) C3D_TexBind(1, g_map.lmTex[ch->lmPage].data ? &g_map.lmTex[ch->lmPage] : tex_white());
             C3D_DrawArrays(GPU_TRIANGLES, ch->firstVert, ch->vertCount);
             g_statDrawCalls++;
@@ -1055,7 +1061,8 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
                 int tp = (e->turretPose < TURRET_NUM_POSES) ? (int)e->turretPose : 0;
                 poseVerts = s_turretPoseVerts[tp];
             }
-            draw_studio_model(e->model, e->skin, proj, &vis->dyn[i].mv, amb, v3(1, 1, 1), false, meshLim, poseVerts);
+            Vec3 mTint = e->isRocketTube ? v3(0.50f, 0.86f, 1.0f) : v3(1, 1, 1);
+            draw_studio_model(e->model, e->skin, proj, &vis->dyn[i].mv, amb, mTint, false, meshLim, poseVerts);
         }
         for (int i = 0; i < vis->numStatic; i++) {
             const StaticProp* sp = &g_staticProps[vis->statics[i].propIdx];
@@ -1301,9 +1308,65 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
             }
         }
 
-        // Cake Room flickering candle flame on top of cake.mdl (-768, -2949, -7394)
-        if (g_endingPhase == END_CAKE_ROOM && g_endingTimer < 8.5f) {
-            float flk = 0.85f + 0.20f * sinf(g_endingTimer * 24.0f);
+        // Cake Room flickering candle flame, awakening shelf personality cores, & descending claw!
+        if (g_endingPhase == END_CAKE_ROOM && g_endingTimer < 19.5f) {
+            float t = g_endingTimer;
+            // Sequentially light up personality core eyes along the dark shelves around the cake vault (escape_02.bsp coords)
+            if (t >= 10.5f) {
+                static const float s_shelfCores[][6] = {
+                    { -1067, -3478, -7151, 1.0f, 0.82f, 0.15f },
+                    {  -981, -3477, -7151, 0.25f, 0.85f, 1.0f },
+                    {  -938, -3477, -7151, 1.0f, 0.45f, 0.12f },
+                    {  -892, -3477, -7151, 1.0f, 0.20f, 0.15f },
+                    {  -772, -3477, -7151, 0.95f, 0.88f, 0.20f },
+                    {  -669, -3477, -7151, 0.20f, 0.80f, 1.0f },
+                    {  -617, -3477, -7151, 1.0f, 0.50f, 0.10f },
+                    {  -467, -3477, -7151, 1.0f, 0.22f, 0.18f },
+                    {  -981, -3477, -7247, 0.28f, 0.82f, 1.0f },
+                    {  -860, -3477, -7247, 1.0f, 0.78f, 0.18f },
+                    {  -740, -3477, -7247, 1.0f, 0.18f, 0.18f },
+                    {  -653, -3477, -7247, 0.25f, 0.88f, 1.0f },
+                    {  -540, -3477, -7247, 1.0f, 0.55f, 0.15f },
+                    {  -922, -3477, -7293, 1.0f, 0.82f, 0.15f },
+                    {  -802, -3477, -7293, 0.30f, 0.85f, 1.0f },
+                    {  -669, -3477, -7293, 1.0f, 0.25f, 0.15f },
+                    {  -619, -3477, -7389, 1.0f, 0.75f, 0.15f },
+                    {  -540, -3477, -7389, 0.22f, 0.82f, 1.0f },
+                };
+                int nEyes = (int)(sizeof(s_shelfCores) / sizeof(s_shelfCores[0]));
+                C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
+                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE);
+                for (int ci = 0; ci < nEyes; ci++) {
+                    float appearAt = 10.5f + (float)ci * 0.32f;
+                    if (t < appearAt) continue;
+                    float pulse = 0.78f + 0.22f * sinf(t * 5.0f + (float)ci * 1.7f);
+                    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, s_shelfCores[ci][3], s_shelfCores[ci][4], s_shelfCores[ci][5], 0.92f * pulse);
+                    C3D_Mtx m, mv;
+                    Mtx_Identity(&m);
+                    Mtx_Translate(&m, s_shelfCores[ci][0], s_shelfCores[ci][1] + 8.0f, s_shelfCores[ci][2], true);
+                    Mtx_Scale(&m, 0.55f, 0.55f, 0.55f);
+                    Mtx_Multiply(&mv, view, &m);
+                    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
+                    C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
+                }
+                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+                C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
+            }
+            // Mechanical claw pincher swooping down to extinguish the candle
+            if (t >= 17.0f) {
+                float u = clampf((t - 17.0f) / 2.3f, 0.0f, 1.0f);
+                float cz = -7320.0f - u * 56.0f;
+                C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 0.14f, 0.15f, 0.17f, 1.0f);
+                C3D_Mtx m, mv;
+                Mtx_Identity(&m);
+                Mtx_Translate(&m, -768.0f, -2949.0f, cz, true);
+                Mtx_Scale(&m, 0.65f, 0.65f, 1.25f);
+                Mtx_Multiply(&mv, view, &m);
+                C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
+                C3D_DrawArrays(GPU_TRIANGLES, 0, 24);
+            }
+            // Candle flame on top of cake.mdl (-768, -2949, -7394)
+            float flk = 0.85f + 0.20f * sinf(t * 24.0f);
             C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE);
             C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 1.0f, 0.78f, 0.22f, 0.95f);
@@ -1317,6 +1380,55 @@ static void draw_vis_scene(const C3D_Mtx* proj, const C3D_Mtx* view, const VisSc
             C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
             C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
         }
+    }
+
+    // 4b. Escape 02: Thin flat translucent blue glass walkway (reusing Valve's glados_stairs_glass texture!) to last core
+    if (drawTranslucent && strncmp(g_map.name, "escape_02", 9) == 0 && g_endingPhase < END_PARKING_LOT &&
+        v3_len2(v3_sub(s_frameEye, v3(9100.0f, 960.0f, 720.0f))) < 1800.0f * 1800.0f) {
+        static P3Tex* s_gladosGlassTex = NULL;
+        static bool s_triedGladosGlass = false;
+        if (!s_triedGladosGlass) {
+            s_triedGladosGlass = true;
+            s_gladosGlassTex = tex_load("models/props/glados_stairs_glass");
+            if (s_gladosGlassTex) s_gladosGlassTex->pinned = true;
+        }
+        static const float s_coreWalk[][6] = {
+            { 9218,  903,  716,  9240, 1100,  724 },
+            { 8960,  903,  716,  9240,  925,  724 },
+        };
+        C3D_BindProgram(&s_worldProg);
+        C3D_SetAttrInfo(&s_worldAttr);
+        setup_tev_world(false);
+        C3D_BufInfo gbuf;
+        BufInfo_Init(&gbuf);
+        BufInfo_Add(&gbuf, s_fizzVerts, sizeof(P3WorldVert), 3, 0x210);
+        C3D_SetBufInfo(&gbuf);
+        C3D_TexBind(0, (s_gladosGlassTex && s_gladosGlassTex->loaded) ? &s_gladosGlassTex->tex : tex_white());
+        C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
+        C3D_CullFace(GPU_CULL_NONE);
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wProj, proj);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, u_wTint, 0.55f, 0.85f, 1.0f, 0.55f);
+        for (int bi = 0; bi < 2; bi++) {
+            float cx = 0.5f * (s_coreWalk[bi][0] + s_coreWalk[bi][3]);
+            float cy = 0.5f * (s_coreWalk[bi][1] + s_coreWalk[bi][4]);
+            float cz = 0.5f * (s_coreWalk[bi][2] + s_coreWalk[bi][5]);
+            float hx = 0.5f * (s_coreWalk[bi][3] - s_coreWalk[bi][0]);
+            float hy = 0.5f * (s_coreWalk[bi][4] - s_coreWalk[bi][1]);
+            float hz = 0.5f * (s_coreWalk[bi][5] - s_coreWalk[bi][2]);
+            C3D_Mtx m, mv;
+            Mtx_Identity(&m);
+            Mtx_Translate(&m, cx, cy, cz, true);
+            Mtx_Scale(&m, hx, hy, hz);
+            Mtx_Multiply(&mv, view, &m);
+            C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, u_wMV, &mv);
+            C3D_DrawArrays(GPU_TRIANGLES, 0, 36);
+            g_statDrawCalls++;
+            g_statTris += 12;
+        }
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
+        C3D_CullFace(GPU_CULL_BACK_CCW);
     }
 
     // 5. Pre-culled Stained-Glass Emancipation Grills

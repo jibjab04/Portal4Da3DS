@@ -15,8 +15,8 @@ namespace Portal3DS
     {
         public const int VersionMajor = 1;
         public const int VersionMinor = 1;
-        public const int VersionMicro = 2;
-        public const int TitleVersion = (VersionMajor << 10) | (VersionMinor << 4) | VersionMicro; // 1042 (0x0412) = v1.1.2
+        public const int VersionMicro = 5;
+        public const int TitleVersion = (VersionMajor << 10) | (VersionMinor << 4) | VersionMicro; // 1045 (0x0415) = v1.1.5
         public static string VersionString { get { return VersionMajor + "." + VersionMinor + "." + VersionMicro; } }
 
         readonly string appDir;   // folder containing PortalConverter.exe

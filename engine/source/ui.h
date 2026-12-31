@@ -51,8 +51,10 @@ void ui_draw_top_title(float timeSec);
 void ui_draw_loading_screen(C3D_RenderTarget* topL, C3D_RenderTarget* topR, C3D_RenderTarget* bottom,
                             const char* title, const char* stage, float progress, float spinAngle);
 
-// Render Valve boot intro video (valve_intro.p3v) while valve_intro.p3b plays
+// Render Valve boot intro video or optional ending cutscenes (media/<name>.p3v)
+float ui_video_open(const char* mediaName);
 float ui_valve_intro_open(void);
-void ui_valve_intro_close(void);
-void ui_draw_valve_intro(C3D_RenderTarget* topL, C3D_RenderTarget* topR, C3D_RenderTarget* bottom,
-                         float elapsed, float duration);
+bool  ui_video_is_finished(float elapsed);
+void  ui_valve_intro_close(void);
+void  ui_draw_valve_intro(C3D_RenderTarget* topL, C3D_RenderTarget* topR, C3D_RenderTarget* bottom,
+                          float elapsed, float duration);

@@ -8,9 +8,17 @@
 InputState g_input;
 static bool s_gyroEnabled = false;
 static bool s_cheatWasHeld = false;
+static float s_abxyYawHold = 0.0f;
+static int   s_abxyYawDir = 0;
+static float s_abxyPitchHold = 0.0f;
+static int   s_abxyPitchDir = 0;
 
 void input_init(void) {
     memset(&g_input, 0, sizeof(g_input));
+    s_abxyYawHold = 0.0f;
+    s_abxyYawDir = 0;
+    s_abxyPitchHold = 0.0f;
+    s_abxyPitchDir = 0;
     if (R_SUCCEEDED(HIDUSER_EnableGyroscope())) {
         s_gyroEnabled = true;
     }
@@ -29,6 +37,15 @@ static float apply_deadzone(int16_t raw, float maxVal, float dz) {
     float s = (fabsf(v) - dz) / (1.0f - dz);
     if (s > 1.0f) s = 1.0f;
     return v < 0 ? -s : s;
+}
+
+static float abxy_accel_mult(float holdSec, float maxBoost) {
+    // Crisp 1:1 fine aiming for short taps (<= 0.14s), then a very gentle smoothstep ramp
+    if (holdSec <= 0.14f) return 1.0f;
+    float u = (holdSec - 0.14f) / 0.41f;
+    if (u > 1.0f) u = 1.0f;
+    float s = u * u * (3.0f - 2.0f * u);
+    return 1.0f + maxBoost * s;
 }
 
 void input_poll(float dt, bool inMenu) {
@@ -94,7 +111,13 @@ void input_poll(float dt, bool inMenu) {
     g_input.btnFireOrange = false;
     g_input.btnResetView = false;
 
-    if (inMenu || cheatHeld) return;
+    if (inMenu || cheatHeld) {
+        s_abxyYawHold = 0.0f;
+        s_abxyYawDir = 0;
+        s_abxyPitchHold = 0.0f;
+        s_abxyPitchDir = 0;
+        return;
+    }
 
     float sens = g_cfg.sensitivity;
     float ySign = g_cfg.invert_y ? -1.0f : 1.0f;
@@ -114,17 +137,38 @@ void input_poll(float dt, bool inMenu) {
     // (or bottom-screen THROW button in all schemes!). Keep Classic Y for look.
     bool holdingProp = (g_player.heldEnt >= 0);
 
+    if (g_cfg.control_scheme != CTRL_CLASSIC) {
+        s_abxyYawHold = 0.0f;
+        s_abxyYawDir = 0;
+        s_abxyPitchHold = 0.0f;
+        s_abxyPitchDir = 0;
+    }
+
     switch (g_cfg.control_scheme) {
         case CTRL_CLASSIC:
         default: {
             // Motion on Circle Pad
             g_input.moveFwd = padY;
             g_input.moveRight = padX;
-            // Camera on ABXY (A=Right, Y=Left, X=Up, B=Down)
-            if (kHeld & KEY_Y) g_input.lookYaw   += lookRateYaw;
-            if (kHeld & KEY_A) g_input.lookYaw   -= lookRateYaw;
-            if (kHeld & KEY_X) g_input.lookPitch -= lookRatePitch * ySign;
-            if (kHeld & KEY_B) g_input.lookPitch += lookRatePitch * ySign;
+            // Camera on ABXY (A=Right, Y=Left, X=Up, B=Down) with a very slight per-axis accel curve
+            int yawDir   = ((kHeld & KEY_Y) ? 1 : 0) - ((kHeld & KEY_A) ? 1 : 0);
+            int pitchDir = ((kHeld & KEY_B) ? 1 : 0) - ((kHeld & KEY_X) ? 1 : 0);
+            if (yawDir != 0 && yawDir == s_abxyYawDir) {
+                s_abxyYawHold = fminf(s_abxyYawHold + dt, 1.0f);
+            } else {
+                s_abxyYawHold = 0.0f;
+                s_abxyYawDir = yawDir;
+            }
+            if (pitchDir != 0 && pitchDir == s_abxyPitchDir) {
+                s_abxyPitchHold = fminf(s_abxyPitchHold + dt, 1.0f);
+            } else {
+                s_abxyPitchHold = 0.0f;
+                s_abxyPitchDir = pitchDir;
+            }
+            float yawMult   = abxy_accel_mult(s_abxyYawHold,   0.30f); // 1.00x -> 1.30x
+            float pitchMult = abxy_accel_mult(s_abxyPitchHold, 0.42f); // 1.00x -> 1.42x
+            g_input.lookYaw   += (float)yawDir   * lookRateYaw   * yawMult;
+            g_input.lookPitch += (float)pitchDir * lookRatePitch * pitchMult * ySign;
             // Also allow New 3DS C-Stick as bonus camera control if touched
             g_input.lookYaw   -= csX * lookRateYaw * 1.15f;
             g_input.lookPitch -= csY * lookRatePitch * 1.15f * ySign;

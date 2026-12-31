@@ -90,6 +90,18 @@ static bool s_voActive = false;
 static bool s_voIs16Bit = true;
 static char s_voCurScene[48] = {0};
 
+// Dedicated streaming Personality Core channel on NDSP channel 9 (concurrent with GLaDOS VO_CH!)
+#define CORE_VO_CH 9
+#define CORE_VO_CHUNK_SAMPLES 4096
+static FILE* s_coreVoFile = NULL;
+static uint32_t s_coreVoTotalSamples = 0;
+static uint32_t s_coreVoSamplesRead = 0;
+static uint32_t s_coreVoRate = 22050;
+static int16_t* s_coreVoBuf[2] = { NULL, NULL };
+static ndspWaveBuf s_coreVoWbuf[2];
+static bool s_coreVoActive = false;
+static bool s_coreVoIs16Bit = true;
+
 #define MAX_SUBS 1024
 typedef struct {
     char key[40];
@@ -408,6 +420,7 @@ void sound_set_paused(bool paused) {
     ndspChnSetPaused(BGM_CH, paused);
     ndspChnSetPaused(VO_CH, paused);
     ndspChnSetPaused(ELEV_CH, paused);
+    ndspChnSetPaused(CORE_VO_CH, paused);
     if (paused) {
         // Silence any in-flight gameplay SFX (footsteps, energy balls, etc.) while keeping UI clicks working
         for (int ch = 0; ch < 6; ch++) ndspChnWaveBufClear(ch);
@@ -575,7 +588,87 @@ bool sound_play_voice(const char* sceneBase) {
     return true;
 }
 
+static bool core_vo_fill_and_queue(int idx) {
+    if (!s_coreVoFile || !s_coreVoBuf[idx]) return false;
+    uint32_t remain = s_coreVoTotalSamples - s_coreVoSamplesRead;
+    if (remain == 0) return false;
+    uint32_t toRead = remain < CORE_VO_CHUNK_SAMPLES ? remain : CORE_VO_CHUNK_SAMPLES;
+    size_t elemSz = s_coreVoIs16Bit ? sizeof(int16_t) : 1;
+    size_t got = fread(s_coreVoBuf[idx], elemSz, toRead, s_coreVoFile);
+    if (got == 0) return false;
+    if (s_coreVoIs16Bit) boost_pcm16_20pct(s_coreVoBuf[idx], got);
+    else                 boost_pcm8_20pct((int8_t*)s_coreVoBuf[idx], got);
+    s_coreVoSamplesRead += (uint32_t)got;
+    DSP_FlushDataCache(s_coreVoBuf[idx], got * elemSz);
+    memset(&s_coreVoWbuf[idx], 0, sizeof(ndspWaveBuf));
+    s_coreVoWbuf[idx].data_vaddr = s_coreVoBuf[idx];
+    s_coreVoWbuf[idx].nsamples = (uint32_t)got;
+    s_coreVoWbuf[idx].looping = false;
+    ndspChnWaveBufAdd(CORE_VO_CH, &s_coreVoWbuf[idx]);
+    return true;
+}
+
+void sound_stop_core_voice(void) {
+    if (s_ready) ndspChnWaveBufClear(CORE_VO_CH);
+    if (s_coreVoFile) { fclose(s_coreVoFile); s_coreVoFile = NULL; }
+    memset(s_coreVoWbuf, 0, sizeof(s_coreVoWbuf));
+    s_coreVoActive = false;
+    s_coreVoSamplesRead = 0;
+}
+
+bool sound_play_core_voice(const char* voName) {
+    if (!s_ready || !voName || !voName[0]) return false;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/vo/%s.p3v", P3_BASE_DIR, voName);
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    char magic[4];
+    uint32_t rate = 22050, n = 0;
+    if (fread(magic, 1, 4, f) != 4 ||
+        (memcmp(magic, "P3V2", 4) != 0 && memcmp(magic, "P3V1", 4) != 0) ||
+        fread(&rate, 4, 1, f) != 1 || fread(&n, 4, 1, f) != 1 || n < 100) {
+        fclose(f);
+        return false;
+    }
+    sound_stop_core_voice();
+    s_coreVoIs16Bit = (memcmp(magic, "P3V2", 4) == 0);
+    s_coreVoFile = f;
+    s_coreVoRate = rate > 1000 ? rate : 22050;
+    s_coreVoTotalSamples = n;
+    s_coreVoSamplesRead = 0;
+    s_coreVoActive = true;
+    ndspChnReset(CORE_VO_CH);
+    ndspChnSetInterp(CORE_VO_CH, NDSP_INTERP_LINEAR);
+    ndspChnSetRate(CORE_VO_CH, (float)s_coreVoRate);
+    ndspChnSetFormat(CORE_VO_CH, s_coreVoIs16Bit ? NDSP_FORMAT_MONO_PCM16 : NDSP_FORMAT_MONO_PCM8);
+    float mix[12] = { 0.95f, 0.95f, 0 };
+    ndspChnSetMix(CORE_VO_CH, mix);
+    ndspChnSetPaused(CORE_VO_CH, s_paused);
+    core_vo_fill_and_queue(0);
+    core_vo_fill_and_queue(1);
+    return true;
+}
+
+static void sound_update_core_voice(void) {
+    if (!s_ready || !s_coreVoActive || s_paused) return;
+    bool anyPlaying = false;
+    for (int i = 0; i < 2; i++) {
+        if (s_coreVoWbuf[i].status == NDSP_WBUF_DONE) {
+            s_coreVoWbuf[i].nsamples = 0;
+            if (core_vo_fill_and_queue(i)) anyPlaying = true;
+        } else if (s_coreVoWbuf[i].status == NDSP_WBUF_QUEUED || s_coreVoWbuf[i].status == NDSP_WBUF_PLAYING) {
+            anyPlaying = true;
+        }
+    }
+    if (!anyPlaying) sound_stop_core_voice();
+}
+
+bool sound_core_voice_active(void) {
+    return s_coreVoActive;
+}
+
 void sound_update_voice(void) {
+    sound_update_core_voice();
     if (!s_ready || !s_voActive || s_paused) return;
     bool anyPlaying = false;
     for (int i = 0; i < 2; i++) {
@@ -611,21 +704,24 @@ void sound_init(void) {
     memset(s_wbuf, 0, sizeof(s_wbuf));
     memset(s_bgmWbuf, 0, sizeof(s_bgmWbuf));
     memset(s_voWbuf, 0, sizeof(s_voWbuf));
+    memset(s_coreVoWbuf, 0, sizeof(s_coreVoWbuf));
     if (R_FAILED(ndspInit())) {
         s_ready = false;
         return;
     }
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
-    for (int ch = 0; ch < 9; ch++) {
+    for (int ch = 0; ch < 10; ch++) {
         ndspChnReset(ch);
         ndspChnSetInterp(ch, NDSP_INTERP_LINEAR);
         ndspChnSetRate(ch, 22050.0f);
         ndspChnSetFormat(ch, NDSP_FORMAT_MONO_PCM16);
     }
-    s_bgmBuf[0] = (int16_t*)linearAlloc(BGM_CHUNK_SAMPLES * sizeof(int16_t));
-    s_bgmBuf[1] = (int16_t*)linearAlloc(BGM_CHUNK_SAMPLES * sizeof(int16_t));
-    s_voBuf[0]  = (int16_t*)linearAlloc(VO_CHUNK_SAMPLES * sizeof(int16_t));
-    s_voBuf[1]  = (int16_t*)linearAlloc(VO_CHUNK_SAMPLES * sizeof(int16_t));
+    s_bgmBuf[0]    = (int16_t*)linearAlloc(BGM_CHUNK_SAMPLES * sizeof(int16_t));
+    s_bgmBuf[1]    = (int16_t*)linearAlloc(BGM_CHUNK_SAMPLES * sizeof(int16_t));
+    s_voBuf[0]     = (int16_t*)linearAlloc(VO_CHUNK_SAMPLES * sizeof(int16_t));
+    s_voBuf[1]     = (int16_t*)linearAlloc(VO_CHUNK_SAMPLES * sizeof(int16_t));
+    s_coreVoBuf[0] = (int16_t*)linearAlloc(CORE_VO_CHUNK_SAMPLES * sizeof(int16_t));
+    s_coreVoBuf[1] = (int16_t*)linearAlloc(CORE_VO_CHUNK_SAMPLES * sizeof(int16_t));
     load_subtitles_table();
 
     for (int i = 0; i < SND_COUNT; i++) {
@@ -805,12 +901,14 @@ void sound_init(void) {
 void sound_shutdown(void) {
     if (!s_ready) return;
     sound_set_elevator_moving(false, 0.0f);
+    sound_stop_core_voice();
     sound_stop_voice();
     sound_stop_music();
-    for (int ch = 0; ch < 9; ch++) ndspChnWaveBufClear(ch);
+    for (int ch = 0; ch < 10; ch++) ndspChnWaveBufClear(ch);
     for (int i = 0; i < 2; i++) {
-        if (s_bgmBuf[i]) { linearFree(s_bgmBuf[i]); s_bgmBuf[i] = NULL; }
-        if (s_voBuf[i])  { linearFree(s_voBuf[i]);  s_voBuf[i] = NULL; }
+        if (s_bgmBuf[i])    { linearFree(s_bgmBuf[i]);    s_bgmBuf[i] = NULL; }
+        if (s_voBuf[i])     { linearFree(s_voBuf[i]);     s_voBuf[i] = NULL; }
+        if (s_coreVoBuf[i]) { linearFree(s_coreVoBuf[i]); s_coreVoBuf[i] = NULL; }
     }
     for (int i = 0; i < SND_COUNT; i++) {
         if (s_snd[i].data) linearFree(s_snd[i].data);

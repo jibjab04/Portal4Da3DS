@@ -164,6 +164,44 @@ static void load_title_backdrop(void) {
     sound_set_music_mix(0.45f, 0.45f);
 }
 
+static bool play_optional_ending_video(C3D_RenderTarget* topL, C3D_RenderTarget* topR, C3D_RenderTarget* bottom,
+                                       const char* mediaName, const char* fallbackVo) {
+    float vidDur = ui_video_open(mediaName);
+    if (vidDur <= 0.1f) return false;
+    sound_stop_core_voice();
+    sound_stop_voice();
+    sound_stop_music();
+    bool hasMusic = sound_play_music_oneshot(mediaName);
+    if (hasMusic) sound_set_music_mix(0.54f, 0.54f); // +20% boost over default 0.45f BGM mix for ending cutscenes
+    if (!hasMusic && fallbackVo && fallbackVo[0]) sound_play_voice(fallbackVo);
+    float elapsed = 0.0f;
+    float lastVidTime = 0.0f;
+    u64 tPrev = svcGetSystemTick();
+    while (aptMainLoop()) {
+        u64 tNow = svcGetSystemTick();
+        float dt = (float)(tNow - tPrev) / (float)SYSCLOCK_ARM11;
+        tPrev = tNow;
+        if (dt > 0.067f) dt = 0.067f;
+        elapsed += dt;
+        float vidTime = (hasMusic && sound_music_active()) ? sound_music_elapsed_sec() : elapsed;
+        if (vidTime < lastVidTime) vidTime = lastVidTime;
+        lastVidTime = vidTime;
+        hidScanInput();
+        u32 kd = hidKeysDown();
+        if (elapsed > 1.0f && (kd & (KEY_START | KEY_A | KEY_B))) break;
+        sound_update_music();
+        sound_update_voice();
+        ui_draw_valve_intro(topL, topR, bottom, vidTime, vidDur);
+        bool audDone = hasMusic ? !sound_music_active() : !sound_voice_active();
+        if (ui_video_is_finished(vidTime) && audDone) break;
+        if (elapsed > vidDur + 8.0f) break;
+    }
+    sound_stop_music();
+    sound_stop_voice();
+    ui_valve_intro_close();
+    return true;
+}
+
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
 
@@ -329,6 +367,7 @@ int main(int argc, char** argv) {
                 }
             }
 
+            int prevEndingPhase = g_endingPhase;
             int substeps = (simDt > 0.026f) ? 2 : 1;
             float sdt = simDt / (float)substeps;
             for (int sub = 0; sub < substeps; sub++) {
@@ -341,6 +380,24 @@ int main(int argc, char** argv) {
                 portal_update(sdt);
             }
             portal_update_aim();
+
+            // Play optional user-supplied pre-rendered ending videos (ending_surface.p3v / ending_cake.p3v) if present!
+            if (prevEndingPhase != END_PARKING_LOT && g_endingPhase == END_PARKING_LOT) {
+                if (play_optional_ending_video(topLeft, topRight, bottom, "ending_surface", "the_surface")) {
+                    g_endingPhase = END_CAKE_ROOM;
+                    g_endingTimer = 0.0f;
+                    g_endingFade = -1.0f;
+                    sound_play_voice("cake_ride");
+                }
+            }
+            if (prevEndingPhase != END_CAKE_ROOM && g_endingPhase == END_CAKE_ROOM) {
+                if (play_optional_ending_video(topLeft, topRight, bottom, "ending_cake", "cake_ride")) {
+                    g_endingPhase = END_NONE;
+                    g_endingTimer = 0.0f;
+                    g_endingFade = 0.0f;
+                    ui_start_credits();
+                }
+            }
 
             if (g_pendingAutosave) {
                 g_pendingAutosave = false;

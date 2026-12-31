@@ -2082,10 +2082,11 @@ static bool     s_vidTexInit = false;
 static uint32_t s_vidW = 0, s_vidH = 0, s_vidFps = 15, s_vidFrames = 0;
 static int      s_vidLastFrame = -1;
 
-float ui_valve_intro_open(void) {
+float ui_video_open(const char* mediaName) {
     ui_valve_intro_close();
+    if (!mediaName || !mediaName[0]) return 0.0f;
     char path[256];
-    snprintf(path, sizeof(path), "%s/media/valve_intro.p3v", P3_BASE_DIR);
+    snprintf(path, sizeof(path), "%s/media/%s.p3v", P3_BASE_DIR, mediaName);
     FILE* f = fopen(path, "rb");
     if (!f) return 0.0f;
     char magic[4];
@@ -2101,6 +2102,7 @@ float ui_valve_intro_open(void) {
         fclose(f);
         return 0.0f;
     }
+    setvbuf(f, NULL, _IOFBF, 65536);
     C3D_TexSetFilter(&s_vidTex, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetWrap(&s_vidTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     memset(s_vidTex.data, 0, 256 * 256 * 2);
@@ -2110,6 +2112,16 @@ float ui_valve_intro_open(void) {
     s_vidW = w; s_vidH = h; s_vidFps = fps; s_vidFrames = nframes;
     s_vidLastFrame = -1;
     return (float)nframes / (float)fps;
+}
+
+float ui_valve_intro_open(void) {
+    return ui_video_open("valve_intro");
+}
+
+bool ui_video_is_finished(float elapsed) {
+    if (!s_vidFile || !s_vidTexInit || s_vidFrames == 0 || s_vidFps == 0) return true;
+    float dur = (float)s_vidFrames / (float)s_vidFps;
+    return (s_vidLastFrame >= (int)s_vidFrames - 1) && (elapsed >= dur);
 }
 
 void ui_valve_intro_close(void) {
@@ -2127,8 +2139,12 @@ static void draw_valve_intro_top(C3D_RenderTarget* target) {
     s_uiCurTex = NULL;
     ui_set_tex(&s_vidTex);
     float v1 = 1.0f - (float)s_vidH / 256.0f;
-    // Exact 4:3 centered on 400x240 top screen (320x240 with black pillarboxes)
-    ui_quad(40.0f, 0.0f, 320.0f, 240.0f, 0.0f, 1.0f, 1.0f, v1, 1.0f, 1.0f, 1.0f, 1.0f);
+    // Widescreen (<= 160px tall, e.g. 256x144 16:9 ending clips) fills 400x240; 4:3 (valve_intro) stays pillarboxed
+    if (s_vidH <= 160) {
+        ui_quad(0.0f, 0.0f, 400.0f, 240.0f, 0.0f, 1.0f, 1.0f, v1, 1.0f, 1.0f, 1.0f, 1.0f);
+    } else {
+        ui_quad(40.0f, 0.0f, 320.0f, 240.0f, 0.0f, 1.0f, 1.0f, v1, 1.0f, 1.0f, 1.0f, 1.0f);
+    }
     ui_flush();
 }
 
@@ -2143,7 +2159,9 @@ void ui_draw_valve_intro(C3D_RenderTarget* topL, C3D_RenderTarget* topR, C3D_Ren
         if ((uint32_t)fi >= s_vidFrames) fi = (int)s_vidFrames - 1;
         if (fi != s_vidLastFrame) {
             size_t frameSz = (size_t)s_vidW * (size_t)s_vidH * 2;
-            fseek(s_vidFile, (long)(20 + (size_t)fi * frameSz), SEEK_SET);
+            if (fi != s_vidLastFrame + 1) {
+                fseek(s_vidFile, (long)(20 + (size_t)fi * frameSz), SEEK_SET);
+            }
             if (fread(s_vidTex.data, 1, frameSz, s_vidFile) == frameSz) {
                 GSPGPU_FlushDataCache(s_vidTex.data, frameSz);
             }

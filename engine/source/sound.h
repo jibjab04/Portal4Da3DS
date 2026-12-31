@@ -74,10 +74,15 @@ float sound_music_elapsed_sec(void);
 float sound_music_duration_sec(void);
 const char* sound_music_for_map(const char* mapName);
 
-// Streaming GLaDOS voice lines (.p3v, 11025Hz mono 8-bit PCM) on NDSP channel 6
+// Streaming GLaDOS voice lines (.p3v, 22050Hz mono 16-bit PCM) on NDSP channel 6
 bool sound_play_voice(const char* sceneBase);
 void sound_stop_voice(void);
 void sound_update_voice(void);
 bool sound_voice_active(void);
 float sound_voice_remaining_sec(void);
 const char* sound_current_subtitle(void);
+
+// Dedicated streaming channel for Personality Cores (NDSP channel 9) so cores speak even while GLaDOS talks!
+bool sound_play_core_voice(const char* voName);
+void sound_stop_core_voice(void);
+bool sound_core_voice_active(void);

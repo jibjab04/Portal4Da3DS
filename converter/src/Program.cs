@@ -9,13 +9,13 @@ namespace Portal3DS
 {
     public class MainForm : Form
     {
-        ComboBox portalPath; TextBox outPath; ComboBox texQuality; CheckBox advanced; CheckBox buildCia;
+        ComboBox portalPath; TextBox outPath; ComboBox texQuality; CheckBox advanced; CheckBox buildCia; CheckBox recordEndings;
         Button go; ProgressBar bar; TextBox logBox;
 
         public MainForm()
         {
             Text = "Portal 3DS Converter v" + CiaBuilder.VersionString;
-            ClientSize = new Size(640, 520);
+            ClientSize = new Size(640, 596);
             Font = new Font("Segoe UI", 9f);
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
 
@@ -46,12 +46,23 @@ namespace Portal3DS
             buildCia = new CheckBox { Text = "Build .cia", Location = new Point(530, 139), AutoSize = true, Checked = true };
             Controls.Add(advanced); Controls.Add(buildCia);
 
-            go = new Button { Text = "Convert && Build", Location = new Point(14, 172), Size = new Size(614, 36), Font = new Font("Segoe UI", 11f, FontStyle.Bold) };
+            recordEndings = new CheckBox { Text = "Record PC ending cutscenes (recommended)", Location = new Point(14, 168), AutoSize = true, Checked = false };
+            Controls.Add(recordEndings);
+            var recNote = new Label
+            {
+                Text = "This runs ending scenes of Portal on your computer, records them, then saves them as video files to be played on the 3DS. If you check this (and it is recommended) it will add a few minutes to the compilation time, but it is worth it. During the process, don't touch the game while it is running.",
+                Location = new Point(32, 191),
+                Size = new Size(594, 48),
+                ForeColor = Color.DimGray
+            };
+            Controls.Add(recNote);
+
+            go = new Button { Text = "Convert && Build", Location = new Point(14, 246), Size = new Size(614, 36), Font = new Font("Segoe UI", 11f, FontStyle.Bold) };
             go.Click += OnGo;
             Controls.Add(go);
-            bar = new ProgressBar { Location = new Point(14, 216), Size = new Size(614, 16) };
+            bar = new ProgressBar { Location = new Point(14, 290), Size = new Size(614, 16) };
             Controls.Add(bar);
-            logBox = new TextBox { Location = new Point(14, 240), Size = new Size(614, 268), Multiline = true, ScrollBars = ScrollBars.Vertical, ReadOnly = true, Font = new Font("Consolas", 8.5f), BackColor = Color.White };
+            logBox = new TextBox { Location = new Point(14, 314), Size = new Size(614, 268), Multiline = true, ScrollBars = ScrollBars.Vertical, ReadOnly = true, Font = new Font("Consolas", 8.5f), BackColor = Color.White };
             Controls.Add(logBox);
             Log("Ready. Detected " + portalPath.Items.Count + " Portal install(s).");
         }
@@ -77,6 +88,7 @@ namespace Portal3DS
             o.ModelTextureSize = texQuality.SelectedIndex == 2 ? 128 : 64;
             o.IncludeAdvanced = advanced.Checked;
             o.BuildCia = buildCia.Checked;
+            o.RecordEndings = recordEndings.Checked;
             if (!Directory.Exists(Path.Combine(o.PortalDir, "portal")))
             {
                 MessageBox.Show(this, "That folder doesn't look like a Portal install (missing 'portal' subfolder).", "Portal 3DS", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -145,6 +157,7 @@ namespace Portal3DS
                         case "--map": o.OnlyMap = args[++i]; break;
                         case "--nocia": o.BuildCia = false; break;
                         case "--advanced": o.IncludeAdvanced = true; break;
+                        case "--record-endings": o.RecordEndings = true; break;
                     }
                 }
                 if (o.PortalDir == null) { Console.WriteLine("Portal not found; pass --portal"); return 1; }

@@ -96,8 +96,8 @@ void portal_on_entity_disabled(int entIdx) {
 static void build_portal_basis(Vec3 normal, float playerYawDeg, Vec3* outRight, Vec3* outUp) {
     normal = v3_norm(normal);
     Vec3 up;
-    if (fabsf(normal.z) < 0.85f) {
-        // Wall or sloped surface: keep portal upright
+    if (fabsf(normal.z) < 0.92f) {
+        // Wall or sloped surface (incl. 45/60-deg panels like flippy_brush!): keep portal upright
         up = v3(0, 0, 1);
         Vec3 right = v3_norm(v3_cross(up, normal));
         up = v3_norm(v3_cross(normal, right));
@@ -117,15 +117,15 @@ static void build_portal_basis(Vec3 normal, float playerYawDeg, Vec3* outRight, 
 
 static bool surface_is_portalable(const TraceResult* tr, Vec3 pos) {
     if (tr->fraction >= 1.0f) return false;
+    if (tr->hitEnt < -1) return false;
     if (tr->hitEnt >= 0) {
         // Don't place on moving doors/props unless explicitly a solid static brush
         if (!entity_brush_portalable(tr->hitEnt)) return false;
     }
-    if (tr->hitMat >= 0 && tr->hitMat < g_map.numMats) {
-        uint32_t fl = g_map.mats[tr->hitMat].flags;
-        if (fl & (MAT_NOPORTAL | MAT_GLASS | MAT_WATER | MAT_FIZZLER | MAT_SKY | MAT_TRANSLUCENT | MAT_NODRAW)) {
-            return false;
-        }
+    if (tr->hitMat < 0 || tr->hitMat >= g_map.numMats) return false;
+    uint32_t fl = g_map.mats[tr->hitMat].flags;
+    if (fl & (MAT_NOPORTAL | MAT_GLASS | MAT_WATER | MAT_FIZZLER | MAT_SKY | MAT_TRANSLUCENT | MAT_NODRAW)) {
+        return false;
     }
     if (entity_in_noportal_volume(pos)) return false;
     return true;
@@ -139,7 +139,7 @@ static void trace_portal_surface(Vec3 start, Vec3 end, TraceResult* outTr, int* 
     // in front of open 45-degree rotating func_brush panels so portals land on static world geometry.
     // When a portal ray hits a world MAT_NODRAW brush (without NOPORTAL/SKY/GLASS/WATER/FIZZLER),
     // probe immediately behind it for a visible, portalable func_brush with matching normal!
-    if (tr.fraction < 1.0f && !tr.startSolid && tr.hitEnt < 0 &&
+    if (tr.fraction < 1.0f && !tr.startSolid && tr.hitEnt == -1 &&
         tr.hitMat >= 0 && tr.hitMat < g_map.numMats) {
         uint32_t fl = g_map.mats[tr.hitMat].flags;
         if ((fl & MAT_NODRAW) &&
@@ -448,11 +448,11 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
 
         bool crossed = false;
         if (isPlayer && a->normal.z > 0.45f) {
-            // Floor or upward-tilted (e.g. 45-deg) portal: account for player height projection onto normal
-            float enterD = (a->normal.z > 0.85f) ? 22.0f : (10.0f + 14.0f * a->normal.z);
+            // Floor or upward-tilted (e.g. 45/60-deg) portal: account for player height projection onto normal
+            float enterD = (a->normal.z > 0.92f) ? 22.0f : (10.0f + 14.0f * a->normal.z);
             crossed = (dCurr < enterD && dCurr > -44.0f && vInto < -5.0f) ||
                       (dPrev >= enterD - 10.0f && dCurr < enterD + 2.0f && vInto <= 5.0f) ||
-                      (a->normal.z > 0.85f && dCurr < 16.0f && dCurr > -44.0f);
+                      (a->normal.z > 0.92f && dCurr < 16.0f && dCurr > -44.0f);
         } else if (isPlayer && a->normal.z < -0.45f) {
             // Ceiling or downward-tilted portal: trigger once player's head enters the opening
             crossed = (dCurr < 24.0f && dCurr > -44.0f && vInto < -5.0f);
@@ -514,10 +514,13 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
         // Transform velocity ("speedy thing goes in, speedy thing comes out!")
         Vec3 newVel = portal_transform_dir(i, *vel);
         float speedOut = v3_dot(newVel, b->normal);
-        bool floorToFloor = (a->normal.z > 0.65f && b->normal.z > 0.65f);
-        // Compensate for early floor-portal entry height (dCurr > 0) ONLY on fast flings to non-horizontal
-        // portals (Ch 10/12/18 angled panel chains) — never add phantom energy in floor-to-floor loops!
-        if (isPlayer && !floorToFloor && a->normal.z > 0.7f && b->normal.z < 0.85f && vInto < -320.0f && dCurr > 1.0f) {
+        // Only treat SAME-ELEVATION flat horizontal floor pairs as infinite loop candidates!
+        // Never trigger on 45-deg (nz=0.707) or 60-deg (nz=0.866) launch panels (Ch 12/18/E1/E2) or multi-tier flings!
+        bool flatFloorLoop = (a->normal.z > 0.92f && b->normal.z > 0.92f &&
+                              fabsf(b->surfacePos.z - a->surfacePos.z) < 48.0f);
+        // Compensate for early floor-portal entry height (dCurr > 0) on fast flings to non-horizontal
+        // panels (Ch 10/12/18/E1/E2 angled panel chains) — never add phantom energy in flat floor loops!
+        if (isPlayer && !flatFloorLoop && a->normal.z > 0.7f && b->normal.z < 0.92f && vInto < -320.0f && dCurr > 1.0f) {
             float fullSpd = sqrtf(vInto * vInto + 2.0f * 600.0f * dCurr);
             if (fullSpd > speedOut) {
                 newVel = v3_add(newVel, v3_mul(b->normal, fullSpd - speedOut));
@@ -525,10 +528,10 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
             }
         }
         // Portal 1 fling funneling / straightening: on fast player flings, damp oblique entry skew
-        // and channel kinetic energy straight along exit portal normal b->normal (Ch 18 angled jumps!)
-        if (isPlayer && !floorToFloor && speedOut > 260.0f) {
+        // and channel kinetic energy straight along exit portal normal b->normal (Ch 18 & E1 angled jumps!)
+        if (isPlayer && !flatFloorLoop && speedOut > 260.0f) {
             float totalSpd = v3_len(newVel);
-            float maxAlign = (b->normal.z <= 0.85f) ? 1.0f : 0.75f;
+            float maxAlign = (b->normal.z <= 0.92f) ? 1.0f : 0.75f;
             float align = clampf((speedOut - 260.0f) / 160.0f, 0.0f, 1.0f) * maxAlign;
             float keep = 1.0f - align;
             float tRight = v3_dot(newVel, b->right) * keep;
@@ -539,17 +542,17 @@ bool portal_check_teleport(Vec3 prevPos, Vec3* pos, Vec3* vel, float* pitchDeg, 
                      v3_add(v3_mul(b->right, tRight), v3_mul(b->up, tUp)));
             speedOut = normSpd;
         }
-        // Preserve real momentum on floor-to-floor loops (ZERO phantom energy gain: subtract exact gained potential energy
-        // 2*g*dh if exit center is higher than entry center, plus strict damping cap!)
-        if (isPlayer && !floorToFloor && b->normal.z > 0.5f && speedOut < 200.0f && speedOut > 120.0f) {
+        // Preserve real momentum on flat floor-to-floor loops (ZERO phantom energy gain: subtract portal-exit offset
+        // potential energy 2*g*dh + strict damping cap!)
+        if (isPlayer && !flatFloorLoop && b->normal.z > 0.5f && speedOut < 200.0f && speedOut > 120.0f) {
             newVel = v3_add(newVel, v3_mul(b->normal, 200.0f - speedOut));
-        } else if (isPlayer && speedOut < 80.0f && !floorToFloor) {
+        } else if (isPlayer && speedOut < 80.0f && !flatFloorLoop) {
             newVel = v3_add(newVel, v3_mul(b->normal, 80.0f - speedOut));
-        } else if (!isPlayer && b->normal.z > 0.5f && speedOut < 80.0f && !floorToFloor) {
+        } else if (!isPlayer && b->normal.z > 0.5f && speedOut < 80.0f && !flatFloorLoop) {
             newVel = v3_add(newVel, v3_mul(b->normal, 80.0f - speedOut));
         }
-        if (isPlayer && floorToFloor) {
-            float dh = newPos.z - pos->z;
+        if (isPlayer && flatFloorLoop) {
+            float dh = clampf(newPos.z - pos->z, 0.0f, 44.0f);
             if (dh > 0.0f && newVel.z > 0.0f) {
                 float vz2 = newVel.z * newVel.z - 2.0f * 600.0f * dh;
                 newVel.z = (vz2 > 0.0f) ? sqrtf(vz2) : 0.0f;
